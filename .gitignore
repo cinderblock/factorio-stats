@@ -1,1 +1,8 @@
 node_modules/
+target/
+dist/
+/web/dist/
+*.db
+*.db-wal
+*.db-shm
+.env

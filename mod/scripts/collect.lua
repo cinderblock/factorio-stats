@@ -1,0 +1,274 @@
+-- Periodic collection. Each cycle is split into small tasks that run a few per tick, so no single tick does
+-- all the work. Flow statistics are diffed against what this session already wrote and only changed
+-- counters are emitted.
+--
+-- All state here is process-local on purpose (see output.lua). On every load the first records of a session
+-- are full snapshots, which is how the daemon detects restarts and save rollbacks.
+
+local counts = require('scripts.counts')
+local kinds = require('scripts.kinds')
+local output = require('scripts.output')
+
+local collect = {}
+
+local state
+
+function collect.reset()
+  state = {
+    out = nil,
+    queue = {},
+    head = 1,
+    last_flow = {},
+    surfaces_sig = nil,
+    research_sig = nil,
+  }
+end
+collect.reset()
+
+local function write(path, data)
+  -- In multiplayer only the server writes (player index 0). In single player the local game is the "server".
+  helpers.write_file(path, data, true, game.is_multiplayer() and 0 or nil)
+end
+
+function collect.started()
+  return state.out ~= nil
+end
+
+--- Pending task count, for status reporting.
+function collect.pending()
+  return #state.queue - state.head + 1
+end
+
+local function force()
+  return game.forces.player
+end
+
+local function seed()
+  local surface = game.surfaces.nauvis or game.surfaces[1]
+  return surface and surface.map_gen_settings.seed or 0
+end
+
+--- Write a record, starting the session first if needed.
+--- @param record table
+function collect.emit(record)
+  if not state.out then
+    collect.start_session()
+  end
+  record.tick = record.tick or game.tick
+  state.out:emit(record)
+end
+
+local function players_record()
+  local list = {}
+  for _, p in pairs(game.players) do
+    list[#list + 1] = {
+      name = p.name,
+      index = p.index,
+      online = p.connected,
+      online_time = p.online_time,
+      last_online = p.last_online,
+      admin = p.admin,
+    }
+  end
+  return { type = 'players', players = list }
+end
+
+function collect.emit_players()
+  collect.emit(players_record())
+end
+
+local function surfaces_record()
+  local list, sig = {}, {}
+  for _, surface in pairs(game.surfaces) do
+    local entry = {
+      name = surface.name,
+      index = surface.index,
+      planet = surface.planet and surface.planet.name or nil,
+      platform = surface.platform and surface.platform.name or nil,
+    }
+    list[#list + 1] = entry
+    sig[#sig + 1] = table.concat({ entry.index, entry.name, entry.planet or '', entry.platform or '' }, '|')
+  end
+  return { type = 'surfaces', surfaces = list }, table.concat(sig, ';')
+end
+
+local function check_surfaces()
+  local record, sig = surfaces_record()
+  if sig ~= state.surfaces_sig then
+    state.surfaces_sig = sig
+    collect.emit(record)
+  end
+end
+
+local function heartbeat()
+  collect.emit({
+    type = 'heartbeat',
+    ticks_played = game.ticks_played,
+    speed = game.speed,
+    paused = game.tick_paused,
+    players_online = #game.connected_players,
+    rockets_launched = force().rockets_launched,
+  })
+end
+
+local function evolution()
+  local enemy = game.forces.enemy
+  if not enemy then
+    return
+  end
+  local surfaces, any = {}, false
+  for _, surface in pairs(game.surfaces) do
+    if surface.planet then
+      any = true
+      surfaces[surface.name] = {
+        factor = enemy.get_evolution_factor(surface),
+        time = enemy.get_evolution_factor_by_time(surface),
+        pollution = enemy.get_evolution_factor_by_pollution(surface),
+        spawners = enemy.get_evolution_factor_by_killing_spawners(surface),
+      }
+    end
+  end
+  if any then
+    collect.emit({ type = 'evolution', surfaces = surfaces })
+  end
+end
+
+local function research()
+  local f = force()
+  local researched, total = 0, 0
+  for _, tech in pairs(f.technologies) do
+    total = total + 1
+    if tech.researched then
+      researched = researched + 1
+    end
+  end
+  local queue = {}
+  for i, tech in ipairs(f.research_queue or {}) do
+    queue[i] = tech.name
+  end
+  local current = f.current_research and f.current_research.name or nil
+  local progress = f.research_progress
+  local sig = table.concat({ current or '', progress, researched, table.concat(queue, ',') }, '|')
+  if sig == state.research_sig then
+    return
+  end
+  state.research_sig = sig
+  collect.emit({
+    type = 'research',
+    current = current,
+    progress = progress,
+    queue = queue,
+    researched = researched,
+    total = total,
+  })
+end
+
+local function flow(surface_name, kind)
+  local surface = game.surfaces[surface_name]
+  if not (surface and surface.valid) then
+    return
+  end
+  local stats = kind.get(force(), surface)
+  if not stats then
+    return
+  end
+  local input, out = stats.input_quality_counts, stats.output_quality_counts
+  local key = surface_name .. '/' .. kind.name
+  local prev = state.last_flow[key]
+  state.last_flow[key] = { input = input, output = out }
+  if not prev then
+    -- First read this session: a full snapshot, even when empty, so the daemon knows the baseline.
+    collect.emit({ type = 'flow', surface = surface_name, kind = kind.name, full = true, input = input, output = out })
+    return
+  end
+  local din, dout = counts.diff(prev.input, input), counts.diff(prev.output, out)
+  if din or dout then
+    collect.emit({
+      type = 'flow',
+      surface = surface_name,
+      kind = kind.name,
+      full = false,
+      input = din or {},
+      output = dout or {},
+    })
+  end
+end
+
+local function push(fn, ...)
+  local args = { ... }
+  state.queue[#state.queue + 1] = function()
+    fn(table.unpack(args))
+  end
+end
+
+--- Queue one collection cycle. Returns false if the previous cycle has not finished yet.
+--- @return boolean
+function collect.queue_cycle()
+  if collect.pending() > 0 then
+    return false
+  end
+  state.queue, state.head = {}, 1
+  push(heartbeat)
+  push(check_surfaces)
+  push(evolution)
+  push(research)
+  for _, surface in pairs(game.surfaces) do
+    for _, kind in ipairs(kinds.list) do
+      push(flow, surface.name, kind)
+    end
+  end
+  return true
+end
+
+--- Run up to `n` queued tasks.
+--- @param n integer
+function collect.step(n)
+  local queue = state.queue
+  for _ = 1, n do
+    local task = queue[state.head]
+    if not task then
+      return
+    end
+    queue[state.head] = nil
+    state.head = state.head + 1
+    task()
+  end
+end
+
+--- Start a new output session: header records, then an immediate cycle.
+--- @param opts { world: string, interval: integer }
+function collect.start_session(opts)
+  opts = opts or collect.session_opts()
+  state.out = output.new({
+    write = write,
+    encode = helpers.table_to_json,
+    world = opts.world,
+    session = game.tick,
+  })
+  local mods = {}
+  for name, version in pairs(script.active_mods) do
+    mods[name] = version
+  end
+  collect.emit({
+    type = 'session',
+    world = opts.world,
+    ticks_played = game.ticks_played,
+    game_version = script.active_mods.base,
+    mod_version = script.active_mods['factorio-stats'],
+    mods = mods,
+    seed = seed(),
+    multiplayer = game.is_multiplayer(),
+    interval = opts.interval,
+    speed = game.speed,
+  })
+  collect.emit_players()
+  state.queue, state.head = {}, 1
+  collect.queue_cycle()
+end
+
+--- Overridden by control.lua so lazily started sessions get the same options.
+function collect.session_opts()
+  return { world = storage.world_id, interval = 3600 }
+end
+
+return collect

@@ -1,0 +1,9 @@
+{
+  "name": "factorio-stats-tests",
+  "version": "0.0.1",
+  "title": "Factorio Stats Exporter tests",
+  "author": "cinderblock",
+  "description": "Test scenarios for factorio-stats. Run with --test-scenario factorio-stats-tests/<name>.",
+  "factorio_version": "2.1",
+  "dependencies": ["base >= 2.1", "factorio-stats"]
+}

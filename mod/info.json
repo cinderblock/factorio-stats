@@ -1,0 +1,10 @@
+{
+  "name": "factorio-stats",
+  "version": "2.0.0",
+  "title": "Factorio Stats Exporter",
+  "author": "cinderblock",
+  "homepage": "https://github.com/cinderblock/factorio-stats",
+  "description": "Streams production, evolution, research and player statistics to files in script-output for an external dashboard. Does nothing while the game is paused, and needs no RCON polling.",
+  "factorio_version": "2.1",
+  "dependencies": ["base >= 2.1"]
+}
