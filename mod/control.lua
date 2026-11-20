@@ -1,5 +1,8 @@
 local collect = require('scripts.collect')
 local backfill = require('scripts.backfill')
+local kinds = require('scripts.kinds')
+
+local BACKFILL_DELAY = kinds.precisions[1].span + 1
 
 -- Cached runtime settings; nil means "re-read on next use". Reading settings is a call into the engine,
 -- and on_tick runs every tick, so it is cached here.
@@ -47,9 +50,14 @@ script.on_event(defines.events.on_runtime_mod_setting_changed, function(event)
   end
 end)
 
+--- Whether the exporter should run: the setting is on and no script has paused it.
+local function enabled()
+  return cfg().enabled and not storage.paused
+end
+
 script.on_event(defines.events.on_tick, function(event)
   local c = cfg()
-  if not c.enabled then
+  if not enabled() then
     return
   end
   if not collect.started() then
@@ -59,14 +67,19 @@ script.on_event(defines.events.on_tick, function(event)
   end
   collect.step(c.tasks_per_tick)
   if storage.backfill_pending then
-    storage.backfill_pending = nil
-    backfill.start()
+    -- Wait one finest sample span after live collection starts, so the sample containing that moment has
+    -- closed and the daemon can split it at the seam instead of losing it.
+    storage.backfill_at = storage.backfill_at or (game.tick + BACKFILL_DELAY)
+    if game.tick >= storage.backfill_at then
+      storage.backfill_pending, storage.backfill_at = nil, nil
+      backfill.start()
+    end
   end
   backfill.step(c.backfill_budget)
 end)
 
 local function emit_event(record)
-  if cfg().enabled then
+  if enabled() then
     collect.emit(record)
   end
 end
@@ -82,7 +95,7 @@ local function on_player_change(event, what)
     end
   end
   emit_event({ type = 'player', event = what, name = player and player.name, reason = reason })
-  if cfg().enabled then
+  if enabled() then
     collect.emit_players()
   end
 end
@@ -112,7 +125,7 @@ end)
 local function status()
   return {
     world = storage.world_id,
-    enabled = cfg().enabled,
+    enabled = enabled(),
     interval = cfg().interval,
     pending = collect.pending(),
     backfill = backfill.running(),
@@ -129,6 +142,13 @@ end
 
 remote.add_interface('factorio-stats', {
   status = status,
+  -- For scenarios: stop and restart exporting without touching the map setting (only this mod may change it).
+  pause = function()
+    storage.paused = true
+  end,
+  resume = function()
+    storage.paused = nil
+  end,
   backfill = function()
     return backfill.start()
   end,

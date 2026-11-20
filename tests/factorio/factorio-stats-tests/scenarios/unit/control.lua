@@ -4,6 +4,7 @@ local harness = require('__factorio-stats-tests__.lib.harness')
 local counts = require('__factorio-stats__.scripts.counts')
 local kinds = require('__factorio-stats__.scripts.kinds')
 local output = require('__factorio-stats__.scripts.output')
+local collect = require('__factorio-stats__.scripts.collect')
 
 local test, eq = harness.test, harness.eq
 
@@ -95,6 +96,22 @@ test('output: segment header first, then records, rolled by size', function()
   eq(last.path, 'factorio-stats/w/000000000042-0002.jsonl')
   eq(helpers.json_to_table(writes[#writes - 1].data).type, 'segment')
   eq(helpers.json_to_table(last.data).type, 'c')
+end)
+
+test('collect: a cycle drains to exactly zero pending tasks', function()
+  collect.reset()
+  collect.start_session({ world = 'unit-test', interval = 3600 })
+  local queued = collect.pending()
+  harness.ok(queued > 4, 'session start queues a cycle, got ' .. queued)
+  eq(collect.queue_cycle(), false, 'refuses a second cycle while one is pending')
+  collect.step(2)
+  eq(collect.pending(), queued - 2)
+  collect.step(1000)
+  eq(collect.pending(), 0)
+  collect.step(1) -- no-op when empty
+  eq(collect.pending(), 0)
+  eq(collect.queue_cycle(), true)
+  eq(collect.pending(), queued)
 end)
 
 script.on_event(defines.events.on_tick, function()

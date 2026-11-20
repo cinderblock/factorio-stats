@@ -16,8 +16,10 @@ local state
 function collect.reset()
   state = {
     out = nil,
+    -- Tasks live at queue[head..tail]; consumed slots are set to nil, so never use #queue.
     queue = {},
     head = 1,
+    tail = 0,
     last_flow = {},
     surfaces_sig = nil,
     research_sig = nil,
@@ -36,7 +38,7 @@ end
 
 --- Pending task count, for status reporting.
 function collect.pending()
-  return #state.queue - state.head + 1
+  return state.tail - state.head + 1
 end
 
 local function force()
@@ -196,7 +198,8 @@ end
 
 local function push(fn, ...)
   local args = { ... }
-  state.queue[#state.queue + 1] = function()
+  state.tail = state.tail + 1
+  state.queue[state.tail] = function()
     fn(table.unpack(args))
   end
 end
@@ -207,7 +210,7 @@ function collect.queue_cycle()
   if collect.pending() > 0 then
     return false
   end
-  state.queue, state.head = {}, 1
+  state.queue, state.head, state.tail = {}, 1, 0
   push(heartbeat)
   push(check_surfaces)
   push(evolution)
@@ -225,10 +228,10 @@ end
 function collect.step(n)
   local queue = state.queue
   for _ = 1, n do
-    local task = queue[state.head]
-    if not task then
+    if state.head > state.tail then
       return
     end
+    local task = queue[state.head]
     queue[state.head] = nil
     state.head = state.head + 1
     task()
@@ -262,7 +265,7 @@ function collect.start_session(opts)
     speed = game.speed,
   })
   collect.emit_players()
-  state.queue, state.head = {}, 1
+  state.queue, state.head, state.tail = {}, 1, 0
   collect.queue_cycle()
 end
 

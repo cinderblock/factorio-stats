@@ -13,8 +13,9 @@ local backfill = {}
 
 local READS_PER_ENTRY = 2 * kinds.SAMPLES
 
+--- Whether a backfill is running or waiting to start.
 function backfill.running()
-  return storage.backfill ~= nil
+  return storage.backfill ~= nil or storage.backfill_pending == true
 end
 
 --- Plan and start a backfill, replacing any running one. Returns the number of planned steps.
