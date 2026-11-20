@@ -1,0 +1,17 @@
+[workspace]
+resolver = "3"
+members = ["daemon"]
+
+[workspace.package]
+version = "2.0.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+repository = "https://github.com/cinderblock/factorio-stats"
+authors = ["Cameron Tacklind <cameron@tacklind.com>"]
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
