@@ -1,0 +1,7 @@
+target/
+node_modules/
+dist/
+backend/
+ui/
+bun.lock
+Cargo.lock

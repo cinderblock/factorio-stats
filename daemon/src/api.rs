@@ -10,7 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
+use axum::middleware;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -144,11 +145,25 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
     let app = match web_dir {
         Some(dir) => {
             let index = dir.join("index.html");
-            api.fallback_service(ServeDir::new(dir).fallback(ServeFile::new(index)))
+            let files = Router::new()
+                .fallback_service(ServeDir::new(dir).fallback(ServeFile::new(index)))
+                .layer(middleware::map_response(static_cache_headers));
+            api.merge(files)
         }
         None => api,
     };
+    // The default predicate skips text/event-stream, so the live stream is not buffered.
     app.layer(CompressionLayer::new())
+}
+
+/// Vite puts content hashes in every file name under /assets, so those never change. Everything else (the
+/// page itself) must be revalidated so a new build is picked up.
+async fn static_cache_headers(uri: Uri, mut response: Response) -> Response {
+    if response.status().is_success() {
+        let value = if uri.path().starts_with("/assets/") { "public, max-age=31536000, immutable" } else { "no-cache" };
+        response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(value));
+    }
+    response
 }
 
 async fn list_worlds(State(app): State<AppState>) -> Result<Json<Vec<WorldView>>, ApiError> {

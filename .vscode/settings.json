@@ -1,22 +1,45 @@
 {
   "editor.formatOnSave": true,
-  "editor.codeActionsOnSave": {
-    "source.fixAll.eslint": "explicit"
-  },
   "editor.defaultFormatter": "esbenp.prettier-vscode",
   "editor.formatOnSaveMode": "file",
+  "[rust]": {
+    "editor.defaultFormatter": "rust-lang.rust-analyzer"
+  },
+  "[lua]": {
+    "editor.defaultFormatter": null,
+    "editor.formatOnSave": false
+  },
+  "Lua.runtime.version": "Lua 5.2",
+  "Lua.diagnostics.globals": [
+    "data",
+    "game",
+    "script",
+    "storage",
+    "settings",
+    "defines",
+    "helpers",
+    "remote",
+    "commands",
+    "rcon",
+    "log",
+    "serpent"
+  ],
   "cSpell.words": [
-    "Factorio",
-    "RCON",
-    "trezub",
-    "Tacklind",
+    "backfill",
+    "backfilled",
+    "backfilling",
     "cinderblock",
-    "tseslint",
-    "Octocat",
-    "Nauvis",
-    "Vulcanus",
+    "Factorio",
+    "Aquilo",
     "Fulgora",
     "Gleba",
-    "Aquilo"
+    "jsonl",
+    "Nauvis",
+    "rebaseline",
+    "rebaselined",
+    "rusqlite",
+    "Tacklind",
+    "uplot",
+    "Vulcanus"
   ]
 }

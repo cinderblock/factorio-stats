@@ -1,0 +1,20 @@
+{
+  "name": "factorio-stats",
+  "version": "2.0.0",
+  "private": true,
+  "author": "Cameron Tacklind <cameron@tacklind.com> (https://cameron.tacklind.com)",
+  "repository": "github:cinderblock/factorio-stats",
+  "workspaces": [
+    "web"
+  ],
+  "scripts": {
+    "dev": "bun run --cwd web dev",
+    "build": "bun run --cwd web build && cargo build --release",
+    "test": "bun run --cwd web test && cargo test",
+    "check": "prettier --check . && bun run --cwd web typecheck && cargo fmt --all --check && cargo clippy --all-targets -- -D warnings",
+    "format": "prettier --write . && cargo fmt --all"
+  },
+  "devDependencies": {
+    "prettier": "^3"
+  }
+}

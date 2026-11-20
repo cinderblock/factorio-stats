@@ -132,6 +132,33 @@ async fn stream_sends_current_state_then_updates() {
     assert!(String::from_utf8_lossy(&next).contains("\"id\":\"w\""), "only the requested world is sent");
 }
 
+#[tokio::test]
+async fn serves_the_dashboard_with_cache_headers() {
+    let dir = tempfile::tempdir().unwrap();
+    let web = dir.path().join("web");
+    std::fs::create_dir_all(web.join("assets")).unwrap();
+    std::fs::write(web.join("index.html"), "<html>dashboard</html>").unwrap();
+    std::fs::write(web.join("assets/app-abc123.js"), "console.log(1)").unwrap();
+    let path = dir.path().join("t.db");
+    drop(crate::db::open_and_migrate(&path).unwrap());
+    let (updates, _) = broadcast::channel(1);
+    let app = router(AppState::new(crate::db::open(&path).unwrap(), updates), Some(web));
+
+    let res = app.clone().oneshot(Request::get("/assets/app-abc123.js").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()[header::CACHE_CONTROL], "public, max-age=31536000, immutable");
+    // Client-side routes fall back to the page, which is always revalidated.
+    let res = app.clone().oneshot(Request::get("/some/route").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()[header::CACHE_CONTROL], "no-cache");
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&body[..], b"<html>dashboard</html>");
+    // The API still answers.
+    let (status, _, worlds) = get(&app, "/api/worlds").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(worlds, serde_json::json!([]));
+}
+
 #[test]
 fn status_from_last_seen() {
     let mut s = WorldState::new("w");
