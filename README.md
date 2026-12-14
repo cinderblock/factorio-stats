@@ -6,9 +6,9 @@ it. Also shows players, evolution, research and rockets.
 
 It has three parts:
 
-- **`mod/`**: a Factorio mod that runs on the server and writes statistics to files.
-- **`daemon/`**: a Rust service that follows those files, stores them in SQLite and serves an API and the
-  dashboard.
+- **`mod/`**: a Factorio mod that runs on the server and writes statistics to its output or to files.
+- **`daemon/`**: a Rust service that runs the server (or follows the mod's files), stores the statistics in
+  SQLite and serves an API and the dashboard.
 - **`web/`**: the dashboard (React).
 
 ## Why a mod and not RCON
@@ -20,7 +20,8 @@ even while the game is paused, and frequent polling visibly lagged the game. v2 
   only the counters that changed, spreading the work evenly over the ticks of that second.
 - While the server is paused (for example `auto_pause` with nobody online) no ticks run, so the mod does
   nothing and adds no load. Nothing is lost: counters are cumulative.
-- The daemon only reads files. It needs no RCON password and never sends anything to the game.
+- The daemon never polls the game. When it runs the server, it reads the records from the server's output
+  and sends only two commands over the whole run (see below). When it follows files, it sends nothing.
 - When the mod is added to an existing save, it **backfills** the game's own built-in history (the data
   behind the in-game production graphs, up to 1000 hours) slowly in the background, so charts start
   long before the mod was installed.
@@ -41,8 +42,9 @@ Runtime settings (map settings, changeable in game by admins):
 | Collection interval (ticks) | 60      | One game second. Work is spread over the interval; only changes are written. |
 | Backfill reads per tick     | 100     | History samples read per tick while backfilling (about 0.5 ms).              |
 
-Admin console command: `/factorio-stats status`, `/factorio-stats backfill` (re-export history) and
-`/factorio-stats cycle` (collect now).
+Admin console command: `/factorio-stats status`, `/factorio-stats backfill` (re-export history),
+`/factorio-stats cycle` (collect now), and `/factorio-stats stdout` or `/factorio-stats file` (where records
+go; the daemon chooses this itself when it runs the server).
 
 #### What it costs the game
 
@@ -59,7 +61,7 @@ Measured on one desktop machine; a tick at 60 UPS has 16.7 ms. The cost grows wi
 counters (all are read each cycle) and with how many change (only those are written). Both loads are busier
 than most real bases. On a megabase that is short on UPS, raise the interval (300 = every 5 seconds).
 
-Output goes to `script-output/factorio-stats/` in the server's
+Unless the daemon runs the server, output goes to `script-output/factorio-stats/` in the server's
 [user data directory](https://wiki.factorio.com/User_data_directory). Only the server writes it, never
 clients.
 
@@ -68,7 +70,37 @@ clients.
 ```sh
 cargo build --release
 cd web && bun install && bun run build && cd ..
+```
 
+The daemon gets the mod's records in one of two ways. Every flag also has an environment variable; see
+`factorio-stats --help`.
+
+**It runs the server (recommended).** Give it the server executable, and the server's own arguments after
+`--`:
+
+```sh
+./target/release/factorio-stats \
+  --factorio /opt/factorio/bin/x64/factorio \
+  --db /var/lib/factorio-stats/stats.db \
+  --web-dir web/dist \
+  --listen 127.0.0.1:34190 \
+  -- --start-server-load-latest --server-settings /opt/factorio/data/server-settings.json
+```
+
+Records come straight from the server's output as they are written, without files. The server's own log goes
+to the daemon's log. To switch the mod to its output, and to save and stop the server on shutdown, the daemon
+opens RCON on `127.0.0.1` at a free port with a new random password each launch, and sends exactly two
+commands: `/factorio-stats stdout` once the server is up, and `/quit` when the daemon is asked to stop.
+`/quit` saves the map. Don't pass `--rcon-port`, `--rcon-bind`, or `--rcon-password` yourself.
+
+The server is tied to the daemon: if the daemon dies, the operating system ends the server too (a job object
+on Windows, the parent-death signal on Linux), and if the server exits, so does the daemon, with an error.
+Under systemd, use `KillMode=mixed` so only the daemon gets SIGTERM and has time to save; give it a
+`TimeoutStopSec` long enough to save your map.
+
+**It follows files.** If something else runs the server, point the daemon at its `script-output` directory:
+
+```sh
 ./target/release/factorio-stats \
   --script-output /opt/factorio/script-output \
   --db /var/lib/factorio-stats/stats.db \
@@ -76,9 +108,8 @@ cd web && bun install && bun run build && cd ..
   --listen 127.0.0.1:34190
 ```
 
-It must run on the same machine as the server (or see its `script-output` directory). Every flag also has
-an environment variable; see `factorio-stats --help`. By default it deletes output files once read; use
-`--keep-files` to keep them.
+It must run on the same machine as the server (or see its `script-output` directory). By default it deletes
+output files once read; use `--keep-files` to keep them.
 
 Retention is measured in game time: 1-minute buckets for 7 days, 10-minute buckets for 90 days, hourly
 forever (`--keep-minutes-hours`, `--keep-ten-minutes-hours`).
@@ -108,7 +139,8 @@ location /api/stream {
 - **Rollbacks.** If a server comes back from an older save (a crash recovered from an autosave), the daemon
   sees time go backwards. It discards everything recorded after that point and continues from the reloaded
   state, without double counting.
-- **Daemon downtime.** Files wait in `script-output` until the daemon catches up. Each batch is applied
+- **Daemon downtime.** When the daemon runs the server, they stop and start together. When it follows
+  files, they wait in `script-output` until the daemon catches up. Each batch is applied
   atomically together with its read position, so a crash never applies a record twice.
 - **Caching.** Finished history is served with `Cache-Control: immutable` under a data version that changes
   only on rollbacks or a new backfill, so browsers fetch history once and then only the live edge.

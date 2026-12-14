@@ -298,3 +298,64 @@ fn ups_cost() {
         println!("{name:14} | {:>36} | {:>37}", summary(collecting.clone()), summary(backfilling.clone()));
     }
 }
+
+/// The daemon runs a real dedicated server: records arrive over standard output (none reach files), the
+/// world advances live, and shutting down saves the map and stops the server.
+#[test]
+fn supervised_server() {
+    use factorio_stats::supervise::Supervisor;
+    use factorio_stats::transport::Transport;
+    use std::time::{Duration, Instant};
+
+    let Some(bin) = factorio() else { return };
+    let sandbox = Sandbox::new(bin.clone());
+    let save = slash(&sandbox.root.join("supervised.zip"));
+    sandbox.run(&["--create", &save]);
+    let mut settings: Value = serde_json::from_str(
+        &fs::read_to_string(bin.parent().unwrap().join("../../data/server-settings.example.json")).unwrap(),
+    )
+    .unwrap();
+    settings["auto_pause"] = false.into();
+    settings["visibility"] = serde_json::json!({ "public": false, "lan": false });
+    settings["require_user_verification"] = false.into();
+    let settings_path = sandbox.root.join("server-settings.json");
+    fs::write(&settings_path, settings.to_string()).unwrap();
+    let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let args: Vec<String> = [
+        "--config",
+        &slash(&sandbox.root.join("config.ini")),
+        "--mod-directory",
+        &slash(&sandbox.root.join("mods")),
+        "--start-server",
+        &save,
+        "--server-settings",
+        &slash(&settings_path),
+        "--port",
+        &port.to_string(),
+    ]
+    .map(str::to_owned)
+    .to_vec();
+
+    let db = sandbox.root.join("stats.db");
+    let mut ing = Ingestor::new(factorio_stats::db::open_and_migrate(&db).unwrap(), Retention::default());
+    let mut server = Supervisor::spawn(&bin, &args).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let world = loop {
+        assert!(Instant::now() < deadline, "no live records from the supervised server");
+        let changed = server.poll(&mut ing, Duration::from_millis(200)).unwrap();
+        if let Some(world) = changed.first()
+            && ing.state(world).unwrap().last_tick >= 300
+        {
+            break world.clone();
+        }
+    };
+    server.shutdown(&mut ing).unwrap();
+
+    let state = ing.state(&world).unwrap().clone();
+    assert!(state.last_seen.is_some(), "records are live");
+    assert_eq!(state.session.as_ref().unwrap().interval, 1800, "the test mod's default interval");
+    let files = sandbox.script_output().join("factorio-stats");
+    assert!(!files.exists(), "nothing was written to files: {:?}", fs::read_dir(&files).map(|d| d.count()));
+    let log = fs::read_to_string(sandbox.root.join("data/factorio-current.log")).unwrap();
+    assert!(log.contains("Saving map as"), "quitting saved the map");
+}

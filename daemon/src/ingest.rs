@@ -37,11 +37,10 @@ impl Default for Retention {
 
 /// Where a batch of records came from.
 pub struct Source<'a> {
-    /// File path relative to the output root, as stored in the `files` table.
-    pub path: &'a str,
-    /// Offset to store once the batch is applied.
-    pub offset: u64,
-    /// Whether the file was written to just now, i.e. the game is running.
+    /// For files: the path relative to the output root (the key in the `files` table) and the offset to
+    /// store once the batch is applied.
+    pub position: Option<(&'a str, u64)>,
+    /// Whether the records were written just now, i.e. the game is running.
     pub live: bool,
 }
 
@@ -165,10 +164,10 @@ impl Ingestor {
             "INSERT INTO worlds (id, state) VALUES (?1, ?2) ON CONFLICT (id) DO UPDATE SET state = excluded.state",
             params![world_id, state_json],
         )?;
-        if let Some(src) = source {
+        if let Some((path, offset)) = source.and_then(|s| s.position) {
             tx.execute(
                 "INSERT INTO files (path, offset) VALUES (?1, ?2) ON CONFLICT (path) DO UPDATE SET offset = excluded.offset",
-                params![src.path, src.offset as i64],
+                params![path, offset as i64],
             )?;
         }
         tx.commit()?;

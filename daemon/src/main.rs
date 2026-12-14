@@ -9,17 +9,36 @@ use clap::Parser;
 use tracing::{error, info};
 
 use factorio_stats::ingest::{Ingestor, Retention};
+use factorio_stats::supervise::Supervisor;
 use factorio_stats::tail::Tailer;
 use factorio_stats::tiers::TICKS_PER_HOUR;
+use factorio_stats::transport::{Stopped, Transport};
 use factorio_stats::{api, db};
 
 /// Serve Factorio statistics written by the factorio-stats mod.
+///
+/// Either follow the files the mod writes (--script-output), or run the server yourself and read its
+/// output directly (--factorio, with the server's arguments after --).
 #[derive(Debug, Parser)]
 #[command(version, about)]
 struct Args {
     /// The game's script-output directory (the mod writes into its factorio-stats subdirectory).
-    #[arg(long, env = "FACTORIO_STATS_SCRIPT_OUTPUT")]
-    script_output: PathBuf,
+    #[arg(
+        long,
+        env = "FACTORIO_STATS_SCRIPT_OUTPUT",
+        required_unless_present = "factorio",
+        conflicts_with = "factorio"
+    )]
+    script_output: Option<PathBuf>,
+
+    /// Run this Factorio executable as the server, with the arguments after --, and read records from its
+    /// output. The daemon adds the RCON arguments itself.
+    #[arg(long, env = "FACTORIO_STATS_FACTORIO")]
+    factorio: Option<PathBuf>,
+
+    /// Server arguments for --factorio, e.g. -- --start-server-load-latest --server-settings server.json
+    #[arg(last = true, requires = "factorio")]
+    server_args: Vec<String>,
 
     /// SQLite database file.
     #[arg(long, env = "FACTORIO_STATS_DB", default_value = "factorio-stats.db")]
@@ -33,7 +52,7 @@ struct Args {
     #[arg(long, env = "FACTORIO_STATS_WEB_DIR")]
     web_dir: Option<PathBuf>,
 
-    /// How often to check for new records, in milliseconds.
+    /// How often to check for new files, in milliseconds. With --factorio, records are read as they come.
     #[arg(long, env = "FACTORIO_STATS_POLL_MS", default_value_t = 1000)]
     poll_ms: u64,
 
@@ -46,12 +65,18 @@ struct Args {
     keep_ten_minutes_hours: u64,
 
     /// Keep output files after reading them instead of deleting them.
-    #[arg(long)]
+    #[arg(long, requires = "script_output")]
     keep_files: bool,
 
     /// Database connections for answering API requests.
     #[arg(long, env = "FACTORIO_STATS_READERS", default_value_t = 4)]
     readers: usize,
+}
+
+/// Where records come from; the transport itself is built on the ingest thread (see [`Supervisor::spawn`]).
+enum Input {
+    Files(Tailer),
+    Server { exe: PathBuf, args: Vec<String> },
 }
 
 const PRUNE_EVERY: Duration = Duration::from_secs(600);
@@ -75,18 +100,27 @@ async fn main() -> Result<()> {
         },
     );
     let state = api::AppState::open(&args.db, args.readers, ingestor.fine())?;
-    let root = args.script_output.join("factorio-stats");
-    info!(root = %root.display(), db = %args.db.display(), "watching for mod output");
-    let tailer = Tailer { root, delete_consumed: !args.keep_files };
+    let input = match (args.script_output, args.factorio) {
+        (Some(dir), None) => {
+            let root = dir.join("factorio-stats");
+            info!(root = %root.display(), db = %args.db.display(), "watching for mod output");
+            Input::Files(Tailer { root, delete_consumed: !args.keep_files })
+        }
+        (None, Some(exe)) => Input::Server { exe, args: args.server_args },
+        _ => unreachable!("clap requires exactly one of --script-output and --factorio"),
+    };
 
     let stop = Arc::new(AtomicBool::new(false));
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
     let ingest = {
         let hub = state.hub().clone();
         let stop = stop.clone();
         let poll = Duration::from_millis(args.poll_ms);
-        std::thread::Builder::new()
-            .name("ingest".into())
-            .spawn(move || ingest_loop(tailer, ingestor, hub, stop, poll))?
+        std::thread::Builder::new().name("ingest".into()).spawn(move || {
+            let result = run_ingest(input, ingestor, &hub, &stop, poll);
+            let _ = done_tx.send(());
+            result
+        })?
     };
     tokio::spawn(api::refresh_statuses(state.hub().clone()));
 
@@ -96,19 +130,40 @@ async fn main() -> Result<()> {
     info!("serving on http://{}", args.listen);
     axum::serve(listener, app)
         .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-            info!("shutting down");
+            tokio::select! {
+                () = shutdown_signal() => info!("shutting down"),
+                _ = done_rx => {}
+            }
         })
         .await?;
     stop.store(true, Ordering::Relaxed);
-    ingest.join().map_err(|_| anyhow::anyhow!("ingest thread panicked"))?;
-    Ok(())
+    ingest.join().map_err(|_| anyhow::anyhow!("ingest thread panicked"))?
 }
 
-fn ingest_loop(tailer: Tailer, mut ingestor: Ingestor, hub: api::Hub, stop: Arc<AtomicBool>, poll: Duration) {
+/// Ctrl+C, or SIGTERM (a service manager stopping the daemon).
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        let mut term =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("installing SIGTERM");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+/// Ingest until asked to stop or the source is gone for good, then stop the source cleanly.
+fn run_ingest(input: Input, mut ingestor: Ingestor, hub: &api::Hub, stop: &AtomicBool, poll: Duration) -> Result<()> {
+    let mut transport: Box<dyn Transport> = match input {
+        Input::Files(tailer) => Box::new(tailer),
+        Input::Server { exe, args } => Box::new(Supervisor::spawn(&exe, &args)?),
+    };
     let mut last_prune = Instant::now() - PRUNE_EVERY;
     while !stop.load(Ordering::Relaxed) {
-        match tailer.poll(&mut ingestor) {
+        match transport.poll(&mut ingestor, poll) {
             Ok(changed) => {
                 hub.ingest_ok();
                 for world in changed {
@@ -118,10 +173,12 @@ fn ingest_loop(tailer: Tailer, mut ingestor: Ingestor, hub: api::Hub, stop: Arc<
                     }
                 }
             }
+            Err(e) if e.is::<Stopped>() => return Err(e),
             Err(e) => {
                 let e = format!("{e:#}");
                 error!(error = %e, "ingest failed; retrying");
                 hub.ingest_failed(e);
+                std::thread::sleep(poll);
             }
         }
         if last_prune.elapsed() >= PRUNE_EVERY {
@@ -130,6 +187,6 @@ fn ingest_loop(tailer: Tailer, mut ingestor: Ingestor, hub: api::Hub, stop: Arc<
             }
             last_prune = Instant::now();
         }
-        std::thread::sleep(poll);
     }
+    transport.shutdown(&mut ingestor)
 }

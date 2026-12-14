@@ -35,6 +35,10 @@ A web dashboard that rivals the in-game production statistics of any server, fed
 - Sorting a few thousand backfill entries in Lua is a visible spike; dropped (order is stable in `storage` anyway).
 - A one-off 1.26 s script spike in one benchmark run did not reproduce with profiling; likely antivirus or disk.
 - Per-surface item reads are the remaining p99 spike at 1 s (about 4 ms for 1,500 counters on one surface): `input_quality_counts` is one engine call per surface and kind.
+- On Windows, Factorio closes stdin when it is a pipe: console commands written to it fail with `EINVAL`. So the supervisor sends its two commands over RCON (localhost, free port, random password per launch) and gives the server a null stdin.
+- RCON accepts connections only once the server is in game (after the map loads), so the supervisor retries connecting (startup timeout 10 min). `/quit` over RCON saves the map ("Saving map as") and exits 0.
+- `print()` from the mod reaches a piped stdout promptly; the mod prints once per flush (every 10 ticks).
+- Killing the daemon (even `taskkill /F`) kills the server via the job object; killing the server makes the daemon exit with "the Factorio server exited (exit code: 1)".
 
 ## Progress
 
@@ -42,10 +46,10 @@ A web dashboard that rivals the in-game production statistics of any server, fed
 - [x] 4. Many viewers (`6690e8b`): hub serializes each world update once; live-edge series/rates computed once per world revision; read pool; `/health`. Default ports 34190 (daemon) / 34191 (vite) (`e51344a`).
 - [x] 2. Measured (`ups_cost`, README table). Mod: cycles paced over the interval (`tasks-per-tick` removed), buffered writes, Lua JSON encoder, split backfill reads, default interval 1 s.
 - [x] 3. Fine tier: daemon `fine.rs` (1 s buckets, 10 min, in memory, rollback-aware); `res=1s` series and `5s`/`1m` rate windows; dashboard 10m range and 5s/1m windows.
-- [ ] **Current:** 1. Supervised stdio transport behind a `Transport` seam (file backend kept).
+- [x] 1. Supervised stdio transport: `Transport` trait (`transport.rs`) with the file `Tailer` and the `Supervisor` (`supervise.rs`, `--factorio ... -- <server args>`); minimal RCON client (`rcon.rs`); mod `stdout`/`file` sinks; `supervised_server` game test.
 
 ## Open questions
 
-1. **Transport.** The lower-latency option without disk is for the daemon to supervise the server process, reading mod `print()` output on stdout and sending commands on stdin, behind a `Transport` trait with the file backend kept. Approved; next.
+1. ~~**Transport.**~~ Done: the daemon supervises the server and reads `print()` output; commands go over localhost RCON because Windows closes piped stdin.
 2. **Per-surface read spike.** Splitting a surface's item stats into input and output tasks would halve the p99, but needs the protocol to track streams per direction. Recommend: leave until someone hits it.
 3. **Native `<select>`s** for world and surface in the dashboard conflict with the UI preference (segmented controls / chips). Recommend: replace when next touching the dashboard UI.

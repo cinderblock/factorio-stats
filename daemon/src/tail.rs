@@ -118,7 +118,7 @@ impl Tailer {
                     }
                     let records = parse_lines(&file.rel, &lines);
                     world_changed |=
-                        ingestor.apply(&world, &records, Some(Source { path: &file.rel, offset: next, live }))?;
+                        ingestor.apply(&world, &records, Some(Source { position: Some((&file.rel, next)), live }))?;
                     debug!(file = %file.rel, records = records.len(), offset = next, "applied");
                     offset = next;
                 }
