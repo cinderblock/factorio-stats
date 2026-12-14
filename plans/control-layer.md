@@ -215,8 +215,8 @@ status}`. Result arrives on the stream or `GET /api/control/requests/:id`.
    step 5, where its second consumer appears.
 3. ✅ Mod skeleton `factorio-control`: `/fctl` command, envelope, dedup, output writer, heartbeat, registry
    discovery; built-ins `fctl.chat`, `fctl.raise`, `fctl.link`. In-game unit tests.
-4. ▶ Web combinator entity and channels, in-game tests (inputs read, outputs set, blueprint tags).
-5. Generic `Tailer` (record handler trait). Daemon `control` module: tokens, roles, rate limits, audit, API, SSE, paused-hold logic.
+4. ✅ Web combinator entity and channels, in-game tests (inputs read, outputs set, blueprint tags).
+5. ▶ Generic `Tailer` (record handler trait). Daemon `control` module: tokens, roles, rate limits, audit, API, SSE, paused-hold logic.
 6. `factorio-control-chaos` example mod (spawn enemies, a disaster or two) through the public API.
 7. Web control panel in `web/` (needs your yes as a new UI surface).
 8. `docs/control-protocol.md`, README sections.
@@ -277,6 +277,20 @@ localCRC(3714638538)`, server log `received playerDesynced peer (1)`. So the des
 - **`game.force_crc()` via `/c` over RCON returns an empty reply** (and disables achievements); use a scenario
   command that calls it instead.
 
+- **Another mod's `on_init` can run before ours and call our remote interface** (the scenario's did:
+  `Error while running event level::on_init() … combinators.lua:142: attempt to index field 'combinators' (a nil
+value)`). Every entry point (remote, commands, build events, `on_tick`) now runs `ready()`, which initializes
+  storage if needed.
+- **Events raised before a mod's `on_init` aren't delivered to it**: a web combinator built with `raise_built` in
+  the scenario's `on_init` was never registered (`not a web combinator: 3`). Fixed by adopting unregistered web
+  combinators in `on_init`/`on_configuration_changed`, and in `configure` by unit number.
+- **`game.get_entity_by_unit_number` needs the prototype flag `get-by-unit-number`**; without it it returns nil
+  (`not a web combinator: 10`).
+- **Setting `player.opened` from a script fires `on_gui_opened`/`on_gui_closed`**, so the custom GUI is testable in
+  `--test-scenario`.
+- **Input scanning is all channels every `fctl-signal-interval` ticks (default 10)**, not spread over ticks.
+  Fine for tens of channels; spread it like the stats collector if someone runs hundreds.
+
 ## Progress
 
 - [x] Read README, protocol, mod, daemon, tests
@@ -290,7 +304,11 @@ localCRC(3714638538)`, server log `received playerDesynced peer (1)`. So the des
 - [x] Step 3b: two-peer desync tests (`desync::control_requests_keep_peers_in_sync` and the positive control
       `desync::desync_test_catches_a_desync`), Windows only, about 25 s. Client runs on a hidden desktop via the
       `test-support/hidden-desktop` crate (the workspace forbids `unsafe`, so the Win32 calls live there).
-- [ ] Steps 4–8
+- [x] Step 4: web combinator (`fctl-web-combinator`, decider copy, `get-by-unit-number` flag), channels,
+      `fctl.signals.set`/`get`, `/fctl channel` roles, custom GUI, blueprint tags, paste/clone, adoption of
+      unregistered combinators, `signals`/`outputs`/`channel` records. `combinator` scenario (13 steps) and
+      covered by the desync tests.
+- [ ] Steps 5–8
 
 ## Open questions
 

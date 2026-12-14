@@ -57,3 +57,25 @@ commands.add_command('test-crc', 'Forces a multiplayer CRC check.', function()
   game.force_crc()
   rcon.print('crc at ' .. game.tick)
 end)
+
+-- A powered web combinator on channel "desync", reading a constant combinator, so the desync tests cover channel
+-- outputs and input scans on real entities.
+script.on_init(function()
+  local surface = game.surfaces[1]
+  surface.request_to_generate_chunks({ 0, 0 }, 2)
+  surface.force_generate_chunk_requests()
+  local function make(name, position)
+    return assert(surface.create_entity({ name = name, position = position, force = 'player', raise_built = true }))
+  end
+  make('electric-energy-interface', { 40, 12 })
+  make('substation', { 40, 9 })
+  local web = make('fctl-web-combinator', { 40, 6 })
+  remote.call('factorio-control', 'configure', web.unit_number, 'desync', 'both')
+  local source = make('constant-combinator', { 40, 3 })
+  source.get_or_create_control_behavior().add_section().set_slot(1, { value = { type = 'item', name = 'iron-plate', quality = 'normal' }, min = 5 })
+  source.get_wire_connector(defines.wire_connector_id.circuit_green, true).connect_to(
+    web.get_wire_connector(defines.wire_connector_id.combinator_input_green, true),
+    false
+  )
+end)
+

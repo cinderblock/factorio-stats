@@ -166,6 +166,11 @@ function types.json(v)
   return v
 end
 
+--- Convert one value of a parameter type (e.g. 'signal'). Returns the value, or nil and an error.
+function params.convert(type_name, v, spec)
+  return types[type_name](v, spec or {})
+end
+
 params.TYPES = {}
 for name in pairs(types) do
   params.TYPES[#params.TYPES + 1] = name

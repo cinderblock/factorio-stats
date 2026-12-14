@@ -50,4 +50,22 @@ data:extend({
     maximum_value = 3600,
     order = 'f',
   },
+  {
+    -- How often web combinator inputs are read and changes sent to the web.
+    type = 'int-setting',
+    name = 'fctl-signal-interval',
+    setting_type = 'runtime-global',
+    default_value = 10,
+    minimum_value = 1,
+    maximum_value = 3600,
+    order = 'g',
+  },
+  {
+    -- Off: web combinators work without electricity.
+    type = 'bool-setting',
+    name = 'fctl-web-combinator-needs-power',
+    setting_type = 'startup',
+    default_value = true,
+    order = 'a',
+  },
 })

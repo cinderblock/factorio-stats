@@ -214,6 +214,11 @@ fn control_lua_unit_tests() {
     run_lua_tests("control-unit");
 }
 
+#[test]
+fn web_combinator_tests() {
+    run_lua_tests("combinator");
+}
+
 /// Run a scenario that uses `lib/harness.lua` and fail on any failed Lua test.
 fn run_lua_tests(scenario: &str) {
     let Some(bin) = factorio() else { return };
@@ -477,7 +482,15 @@ mod desync {
                 json!({ "position": { "x": if joined { 7 } else { 5 }, "y": 5 } }),
                 actor("interact"),
             )
-            .add("fctl.chat", json!({}), actor("interact"));
+            .add("fctl.chat", json!({}), actor("interact"))
+            .add(
+                "fctl.signals.set",
+                json!({ "channel": "desync", "signals": [
+                    { "signal": { "type": "virtual", "name": "signal-A" }, "count": if joined { 2 } else { 1 } },
+                ] }),
+                actor("interact"),
+            )
+            .add("fctl.signals.get", json!({ "channel": "desync" }), actor("observe"));
         for _ in 0..8 {
             r.add("fctl.chat", json!({ "text": "rate limited after five" }), actor("interact"));
         }
