@@ -1,6 +1,8 @@
-//! factorio-stats daemon: tails the factorio-stats mod's output files into SQLite and serves a dashboard API.
+//! factorio-stats daemon: tails the factorio-stats mod's output files into SQLite and serves a dashboard API, and
+//! (optionally) sends control requests to the game.
 
 pub mod api;
+pub mod control;
 pub mod db;
 pub mod ingest;
 pub mod protocol;

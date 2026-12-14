@@ -4,9 +4,13 @@
 //! Each test builds an isolated write-data directory, so the user's own Factorio data is never touched.
 
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
+use factorio_stats::control::link::{GameLink, LinkError, RconLink};
 use factorio_stats::ingest::{Ingestor, Retention};
 use factorio_stats::query::{self, SeriesQuery};
 use factorio_stats::tail::Tailer;
@@ -94,6 +98,105 @@ impl Sandbox {
 
     fn script_output(&self) -> PathBuf {
         self.root.join("data/script-output")
+    }
+
+    /// Run a scenario from the test mod on a real headless server with RCON on a free local port.
+    fn start_server(&self, scenario: &str) -> Server {
+        let rcon_port = free_port();
+        let settings = self.root.join("server-settings.json");
+        fs::write(&settings, server_settings(&self.bin).to_string()).unwrap();
+        let mut command = Command::new(&self.bin);
+        command
+            .arg("--config")
+            .arg(slash(&self.root.join("config.ini")))
+            .arg("--mod-directory")
+            .arg(slash(&self.root.join("mods")))
+            .args(["--start-server-load-scenario", &format!("factorio-stats-tests/{scenario}")])
+            .arg("--server-settings")
+            .arg(slash(&settings))
+            .args(["--port", &free_port().to_string()])
+            .args(["--rcon-bind", &format!("127.0.0.1:{rcon_port}"), "--rcon-password", Server::PASSWORD])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = command.spawn().expect("starting the Factorio server");
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let stdout = child.stdout.take().unwrap();
+        let sink = log.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                sink.lock().unwrap().push(line);
+            }
+        });
+        let mut server = Server { child, rcon: format!("127.0.0.1:{rcon_port}"), log };
+        server.wait_for("Starting RCON interface", Duration::from_secs(120));
+        server
+    }
+}
+
+/// A free local port, for both the game's UDP port and RCON's TCP port. Racy, but fine for tests.
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+/// The example settings shipped with the game (every key must be present), private and without autosaves.
+fn server_settings(bin: &Path) -> Value {
+    let example = bin.parent().unwrap().join("../../data/server-settings.example.json");
+    let mut settings: serde_json::Map<String, Value> =
+        serde_json::from_str(&fs::read_to_string(&example).unwrap()).unwrap();
+    settings.retain(|k, _| !k.starts_with('_'));
+    settings.insert("name".into(), "factorio-stats tests".into());
+    settings.insert("visibility".into(), serde_json::json!({ "public": false, "lan": false }));
+    settings.insert("require_user_verification".into(), false.into());
+    settings.insert("autosave_interval".into(), 0.into());
+    settings.insert("auto_pause".into(), false.into());
+    Value::Object(settings)
+}
+
+/// A running headless server. Killed (by its process handle) on drop.
+struct Server {
+    child: Child,
+    rcon: String,
+    log: Arc<Mutex<Vec<String>>>,
+}
+
+impl Server {
+    const PASSWORD: &str = "factorio-stats-tests";
+
+    fn link(&self) -> RconLink {
+        RconLink::new(&self.rcon, Self::PASSWORD, Duration::from_secs(10))
+    }
+
+    fn log(&self) -> String {
+        self.log.lock().unwrap().join("\n")
+    }
+
+    fn wait_for(&mut self, needle: &str, timeout: Duration) {
+        let start = Instant::now();
+        while !self.log.lock().unwrap().iter().any(|l| l.contains(needle)) {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                panic!("server exited ({status}) before {needle:?}:\n{}", self.log());
+            }
+            assert!(start.elapsed() < timeout, "no {needle:?} within {timeout:?}:\n{}", self.log());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn stop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -222,4 +325,24 @@ fn game_to_daemon() {
     assert_eq!(points[0].0, 0);
     assert!(per_minute.len() >= 4, "{per_minute:?}");
     assert!(per_minute[..4].iter().all(|v| (v - 600.0).abs() < 600.0 * 0.05), "steady 600/min: {per_minute:?}");
+}
+
+/// The RCON link against a real server: replies, auth failure, and a server that goes away.
+#[tokio::test]
+async fn rcon_link_to_a_real_server() {
+    let Some(bin) = factorio() else { return };
+    let sandbox = Sandbox::new(bin);
+    let mut server = sandbox.start_server("server");
+    let link = server.link();
+
+    let reply = link.send("/test-echo hello").await.unwrap();
+    assert!(reply.starts_with("tick=") && reply.trim_end().ends_with(" hello"), "{reply:?}");
+    let reply = link.send(&format!("/test-echo {}", "x".repeat(100_000))).await.unwrap();
+    assert_eq!(reply.trim_end().len(), reply.find(' ').unwrap() + 1 + 100_000, "large command round trip");
+
+    let wrong = RconLink::new(&server.rcon, "wrong", Duration::from_secs(10));
+    assert!(matches!(wrong.send("/test-echo x").await, Err(LinkError::Config(_))));
+
+    server.stop();
+    assert!(matches!(link.send("/test-echo gone").await, Err(LinkError::Unavailable(_))));
 }

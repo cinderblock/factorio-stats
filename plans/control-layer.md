@@ -27,7 +27,17 @@ real players, with authorization, rate limits and an audit log.
 - Tests reuse `daemon/tests/factorio.rs` (isolated temp data dir, never the real Factorio data dir).
 - Ask before implementing anything big.
 
-## Design (proposed, awaiting approval)
+Answered 2026-12-14 (design approved):
+
+1. Control is a module in the existing daemon binary, off unless RCON is configured, with its own SQLite file.
+2. Names: mod `factorio-control`, command and action prefix `fctl`, entity `fctl-web-combinator`.
+3. Web sign-in in v1 is bearer tokens only; OIDC later.
+4. Spawning and disasters ship in a separate example mod, `factorio-control-chaos`, built only on the public API.
+5. Combinator power is a startup mod setting, default: needs electricity like vanilla.
+6. Add a two-process desync test (server + client, `game.force_crc()`) with the mod skeleton.
+7. Paused server: hold requests instead of stepping the game. The hold is configurable, default 60 s.
+
+## Design (approved 2026-12-14)
 
 ### 1. Transport
 
@@ -51,19 +61,18 @@ Measured on 2.1.24 (see Findings):
   there. Measured latency is one tick, so UDP buys nothing and costs reliability.
 - **Paused servers**: while auto-paused, every RCON command steps the game one tick (proven: tick 0→1→2 per
   command). So the daemon only sends while heartbeats are fresh (game running) and otherwise holds requests until
-  a TTL (default 30 s), then fails them with `game_paused`. Nobody is in the game then anyway.
+  a TTL (`--control-paused-hold`, default 60 s), then fails them with `game_paused`. Nobody is in the game then anyway.
 
-**Seam (daemon side).** One trait, one real backend:
+**Seam (daemon side).** One trait, one real backend (`daemon/src/control/link.rs`):
 
 ```rust
-/// How requests reach the game. Results come back through the output files, matched by request id.
-#[async_trait]
+/// Moves one console command and its reply; knows nothing of the protocol on top. Never retries by itself:
+/// only the caller, with request ids the mod deduplicates, knows whether resending is safe.
 pub trait GameLink: Send + Sync {
-    /// Deliver one batch; returns the mod's synchronous ack.
-    async fn submit(&self, batch: &RequestBatch) -> Result<Ack, LinkError>;
+    fn send(&self, command: &str) -> impl Future<Output = Result<String, LinkError>> + Send;
 }
 
-pub struct RconLink { /* rcon crate 0.6 (tokio, Factorio quirks), reconnect with backoff */ }
+pub struct RconLink { /* own Source RCON client (control/rcon.rs), lazy connect, timeout, drop on error */ }
 ```
 
 Egress keeps the existing file seam: `Tailer` becomes generic over a record handler so it tails both
@@ -72,7 +81,7 @@ Egress keeps the existing file seam: `Tailer` becomes generic over a record hand
 **Sharing with the factorio-stats daemon.** Same binary, new `control` module, off unless `--rcon-addr` and
 `--rcon-password-file` are given. One axum router: stats routes stay public and read-only, `/api/control/*`
 requires auth. Control data (tokens, audit, channel state) lives in its own SQLite file so stats rollbacks and
-backfills never touch the audit log. (Open question 1.)
+backfills never touch the audit log.
 
 ### 2. Wire protocol
 
@@ -97,7 +106,7 @@ ticks), `registry`, `result` (`id`, `ok`, `result`/`error`, `tick`), `signals` (
 
 - **Principals** are per-caller API tokens (one scoped token per caller), created with
   `factorio-stats control token create --name … --role … [--actions glob,…]`, stored as SHA-256 hashes. Humans
-  in v1 use a token too (open question 3).
+  in v1 use a token too; OIDC later.
 - **Roles**, ordered: `observe` (read signals/events), `interact` (chat, public signal channels, web events),
   `player` (act as a linked player), `admin` (spawn, disasters, anything that changes the map). Each action
   declares its minimum role; a token can be narrowed further to an allowlist of actions/channels.
@@ -168,7 +177,7 @@ The admin/disaster content (spawn waves, meteors, earthquakes) ships as a separa
 - Rate limits and budgets inside the mod count game ticks from `storage`, not wall time.
 - Registry built in `on_init`/`on_configuration_changed` only.
 - Tests: unit tests in `--test-scenario`, plus a real headless server over RCON (proven to work with
-  `--start-server-load-scenario`). A two-peer desync test is open question 6.
+  `--start-server-load-scenario`), plus a two-peer desync test (server + client, `game.force_crc()`).
 
 ### 6. Web combinator
 
@@ -185,7 +194,8 @@ One entity, `fctl-web-combinator`, a re-skinned copy of the vanilla decider comb
   can't edit the conditions. Channel settings travel in blueprint tags; outputs are not blueprinted.
 - Lifecycle: all build events (player, robot, script, clone, space platform), `register_on_object_destroyed` for
   removal, copy-paste settings.
-- Power: needs electricity like vanilla combinators (open question 5).
+- Power: startup setting `fctl-web-combinator-needs-power`, default on (vanilla electricity); off uses a void
+  energy source.
 - Channel permissions: each channel has a read role and a write role (default `observe`/`interact`), set by
   in-game admins.
 
@@ -200,12 +210,13 @@ status}`. Result arrives on the stream or `GET /api/control/requests/:id`.
 
 ## Plan
 
-1. ▶ **Design** (this document). Waiting on approval and the open questions.
-2. Generic `Tailer` + `GameLink`/`RconLink`, with a Rust test that boots a real headless server through RCON.
-3. Mod skeleton `factorio-control`: `/fctl` command, envelope, dedup, output writer, heartbeat, registry
+1. ✅ **Design** (this document), approved.
+2. ✅ `GameLink`/`RconLink` and a real-server test harness (`Sandbox::start_server`). The generic `Tailer` moved to
+   step 5, where its second consumer appears.
+3. ▶ Mod skeleton `factorio-control`: `/fctl` command, envelope, dedup, output writer, heartbeat, registry
    discovery; built-ins `fctl.chat`, `fctl.raise`, `fctl.link`. In-game unit tests.
 4. Web combinator entity and channels, in-game tests (inputs read, outputs set, blueprint tags).
-5. Daemon `control` module: tokens, roles, rate limits, audit, API, SSE, paused-hold logic.
+5. Generic `Tailer` (record handler trait). Daemon `control` module: tokens, roles, rate limits, audit, API, SSE, paused-hold logic.
 6. `factorio-control-chaos` example mod (spawn enemies, a disaster or two) through the public API.
 7. Web control panel in `web/` (needs your yes as a new UI surface).
 8. `docs/control-protocol.md`, README sections.
@@ -237,28 +248,27 @@ TimeoutError('timed out')`.
   `server-settings.json` must contain every key (`Key "description" not found in property tree`), so start from
   `data/server-settings.example.json`.
 
+- **The `rcon` crate (0.6.0, 2023) was rejected.** It pulls the deprecated `err-derive` and syn 1, trusts the
+  length field (a negative or huge length allocates whatever it says), and has no timeouts. Our client in
+  `daemon/src/control/rcon.rs` is ~100 lines with bounds checks and a fake-server unit test.
+- **`rcon_link_to_a_real_server` passes against 2.1.24**: echo reply, a 100 kB command round trip, wrong password →
+  `LinkError::Config`, killed server → `LinkError::Unavailable`. A server boots and opens RCON in about 1 s.
+- **`bun run check` failed on every file in a Windows checkout** (prettier `endOfLine` defaulted to `lf` against
+  CRLF working copies: `Code style issues found in 24 files`). Fixed with `endOfLine: auto` and
+  `.gitattributes` `* text=auto` in its own commit.
+
 ## Progress
 
 - [x] Read README, protocol, mod, daemon, tests
 - [x] Transport, combinator and pause experiments on 2.1.24
 - [x] Design written
-- [ ] Design approved
-- [ ] Steps 2–8
+- [x] Design approved
+- [x] Step 2: RCON client + `GameLink` seam + real-server test
+- [ ] Steps 3–8
 
 ## Open questions
 
-1. **Process layout.** Control as a module in the existing daemon binary (off unless RCON is configured, own
-   SQLite file), or a separate `factorio-control` binary sharing a library crate? Recommend: same binary.
-2. **Names.** Mod `factorio-control`, command and action prefix `fctl`, entity `fctl-web-combinator`?
-   Recommend: yes.
-3. **Human sign-in for the web panel in v1.** Bearer tokens only (a person pastes their token once), with OIDC
-   later? Recommend: tokens in v1.
-4. **Admin content.** Ship disasters/spawning in a separate example mod built on the public API rather than in
-   the core? Recommend: yes.
-5. **Combinator power.** Require electricity like vanilla, or void energy? Recommend: electricity.
-6. **Desync testing.** Add a two-process test (server + client) with `game.force_crc()`, or rely on design rules
-   and code review? Recommend: add it at step 3; it's the only real proof.
-7. **Paused server.** Hold requests with a TTL instead of stepping the game? Recommend: hold, TTL 30 s.
+None open.
 
 ## Things not to do
 
