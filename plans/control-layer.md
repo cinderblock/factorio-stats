@@ -213,9 +213,9 @@ status}`. Result arrives on the stream or `GET /api/control/requests/:id`.
 1. ✅ **Design** (this document), approved.
 2. ✅ `GameLink`/`RconLink` and a real-server test harness (`Sandbox::start_server`). The generic `Tailer` moved to
    step 5, where its second consumer appears.
-3. ▶ Mod skeleton `factorio-control`: `/fctl` command, envelope, dedup, output writer, heartbeat, registry
+3. ✅ Mod skeleton `factorio-control`: `/fctl` command, envelope, dedup, output writer, heartbeat, registry
    discovery; built-ins `fctl.chat`, `fctl.raise`, `fctl.link`. In-game unit tests.
-4. Web combinator entity and channels, in-game tests (inputs read, outputs set, blueprint tags).
+4. ▶ Web combinator entity and channels, in-game tests (inputs read, outputs set, blueprint tags).
 5. Generic `Tailer` (record handler trait). Daemon `control` module: tokens, roles, rate limits, audit, API, SSE, paused-hold logic.
 6. `factorio-control-chaos` example mod (spawn enemies, a disaster or two) through the public API.
 7. Web control panel in `web/` (needs your yes as a new UI surface).
@@ -287,7 +287,9 @@ localCRC(3714638538)`, server log `received playerDesynced peer (1)`. So the des
 - [x] Step 3a: mod skeleton in `control-mod/` (envelope, dedup, roles + in-game gates, params, manifest discovery,
       built-ins ping/chat/say/raise/link_offer/unlink, `/fctl` player and admin subcommands, output records,
       heartbeat). 20 in-game tests (`control-unit`) + `control_over_rcon` on a real server.
-- [ ] Step 3b: two-peer desync test (server + client on a hidden desktop)
+- [x] Step 3b: two-peer desync tests (`desync::control_requests_keep_peers_in_sync` and the positive control
+      `desync::desync_test_catches_a_desync`), Windows only, about 25 s. Client runs on a hidden desktop via the
+      `test-support/hidden-desktop` crate (the workspace forbids `unsafe`, so the Win32 calls live there).
 - [ ] Steps 4–8
 
 ## Open questions

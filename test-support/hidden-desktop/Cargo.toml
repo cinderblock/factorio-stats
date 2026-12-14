@@ -1,0 +1,16 @@
+[package]
+name = "hidden-desktop"
+description = "Test support: run GUI processes on a private, invisible Windows desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+# Not `[lints] workspace = true`: this crate exists to wrap the few unsafe Win32 calls the workspace forbids.
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_StationsAndDesktops", "Win32_System_Threading", "Win32_Security", "Win32_Graphics_Gdi"] }

@@ -30,3 +30,6 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 http-body-util = "0.1.5"
 tempfile = "3.27.0"
 tower = "0.5.3"
+
+[target.'cfg(windows)'.dev-dependencies]
+hidden-desktop = { path = "../test-support/hidden-desktop" }

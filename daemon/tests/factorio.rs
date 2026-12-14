@@ -105,6 +105,7 @@ impl Sandbox {
     /// Run a scenario from the test mod on a real headless server with RCON on a free local port.
     fn start_server(&self, scenario: &str) -> Server {
         let rcon_port = free_port();
+        let game_port = free_port();
         let settings = self.root.join("server-settings.json");
         fs::write(&settings, server_settings(&self.bin).to_string()).unwrap();
         let mut command = Command::new(&self.bin);
@@ -116,7 +117,7 @@ impl Sandbox {
             .args(["--start-server-load-scenario", &format!("factorio-stats-tests/{scenario}")])
             .arg("--server-settings")
             .arg(slash(&settings))
-            .args(["--port", &free_port().to_string()])
+            .args(["--port", &game_port.to_string()])
             .args(["--rcon-bind", &format!("127.0.0.1:{rcon_port}"), "--rcon-password", Server::PASSWORD])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -136,7 +137,7 @@ impl Sandbox {
                 sink.lock().unwrap().push(line);
             }
         });
-        let mut server = Server { child, rcon: format!("127.0.0.1:{rcon_port}"), log };
+        let mut server = Server { child, rcon: format!("127.0.0.1:{rcon_port}"), game_port, log };
         server.wait_for("Starting RCON interface", Duration::from_secs(120));
         server
     }
@@ -165,6 +166,7 @@ fn server_settings(bin: &Path) -> Value {
 struct Server {
     child: Child,
     rcon: String,
+    game_port: u16,
     log: Arc<Mutex<Vec<String>>>,
 }
 
@@ -420,5 +422,138 @@ async fn control_over_rcon() {
         }
         assert!(start.elapsed() < Duration::from_secs(10), "missing records: {records:#?}");
         tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Multiplayer determinism: a server and one real client (on a hidden desktop, so nothing shows on screen) run the
+/// same control workload; then a hash of the control mod's storage is written into the map and a CRC check forced.
+#[cfg(windows)]
+mod desync {
+    use super::*;
+    use hidden_desktop::HiddenDesktop;
+    use serde_json::json;
+
+    fn actor(role: &str) -> Value {
+        json!({ "principal": "tester", "role": role })
+    }
+
+    struct Requests {
+        next: u32,
+        batch: Vec<Value>,
+    }
+
+    impl Requests {
+        fn add(&mut self, action: &str, args: Value, actor: Value) -> &mut Self {
+            self.next += 1;
+            self.batch.push(json!({ "id": format!("d{}", self.next), "action": action, "args": args, "actor": actor }));
+            self
+        }
+
+        /// Send the batch (and then the same batch again, which must all be duplicates).
+        async fn send(&mut self, link: &RconLink) {
+            let command = format!("/fctl {}", json!({ "v": 1, "batch": self.batch }));
+            let reply = link.send(&command).await.unwrap();
+            assert!(reply.contains("\"acks\""), "{reply}");
+            let again = link.send(&command).await.unwrap();
+            assert!(!again.contains("\"done\""), "resent requests ran again: {again}");
+            self.batch.clear();
+        }
+    }
+
+    /// Requests covering every code path that keeps state: results, rejections, queueing, rate limits, lockdown,
+    /// link offers, custom events and an external mod's action.
+    async fn workload(link: &RconLink, r: &mut Requests, joined: bool) {
+        r.add("fctl.ping", json!({}), actor("observe"))
+            .add("fctl.chat", json!({ "text": "hello [font=x]world" }), actor("interact"))
+            .add("fctl.raise", json!({ "topic": "t", "data": { "n": 1 } }), actor("interact"))
+            .add("fctl.link_offer", json!({ "player": "client1", "code": "LINK01" }), actor("interact"))
+            .add(
+                "fctl.say",
+                json!({ "text": "hi" }),
+                json!({ "principal": "tester", "role": "player", "player": "client1" }),
+            )
+            .add(
+                "fctl-test.place",
+                json!({ "position": { "x": if joined { 7 } else { 5 }, "y": 5 } }),
+                actor("interact"),
+            )
+            .add("fctl.chat", json!({}), actor("interact"));
+        for _ in 0..8 {
+            r.add("fctl.chat", json!({ "text": "rate limited after five" }), actor("interact"));
+        }
+        for _ in 0..25 {
+            r.add("fctl.ping", json!({}), actor("observe"));
+        }
+        r.send(link).await;
+        link.send("/fctl lockdown on").await.unwrap();
+        r.add("fctl.chat", json!({ "text": "locked" }), actor("interact"));
+        r.send(link).await;
+        link.send("/fctl lockdown off").await.unwrap();
+    }
+
+    /// Returns whether the client desynced, or None without FACTORIO_BIN.
+    async fn run(diverge: bool) -> Option<bool> {
+        let bin = factorio()?;
+        let sandbox = Sandbox::new(bin.clone());
+        let mut server = sandbox.start_server("server");
+        let link = server.link();
+        let mut requests = Requests { next: 0, batch: Vec::new() };
+
+        workload(&link, &mut requests, false).await;
+        if diverge {
+            // A plain Lua local moves on the server before the client loads the map: the positive control.
+            link.send("/test-desync").await.unwrap();
+        }
+
+        let client_box = Sandbox::new(bin.clone());
+        fs::create_dir_all(client_box.root.join("data")).unwrap();
+        fs::write(client_box.root.join("data/player-data.json"), r#"{"service-username":"client1"}"#).unwrap();
+        let desktop = HiddenDesktop::new().unwrap();
+        let args = [
+            "--config".to_owned(),
+            slash(&client_box.root.join("config.ini")),
+            "--mod-directory".to_owned(),
+            slash(&client_box.root.join("mods")),
+            "--mp-connect".to_owned(),
+            format!("127.0.0.1:{}", server.game_port),
+            "--disable-audio".to_owned(),
+            "--window-size".to_owned(),
+            "640x480".to_owned(),
+        ];
+        let client = desktop.spawn(&bin, &args).unwrap();
+        server.wait_for("[JOIN] client1 joined the game", Duration::from_secs(120));
+
+        workload(&link, &mut requests, true).await;
+        if diverge {
+            link.send("/test-desync").await.unwrap();
+        }
+        // Let queued requests drain on both peers, then compare.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let fingerprint = link.send("/test-fingerprint").await.unwrap();
+        assert!(fingerprint.contains("placed=true"), "{fingerprint}");
+        link.send("/test-crc").await.unwrap();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+
+        let client_log = fs::read_to_string(client_box.root.join("data/factorio-current.log")).unwrap_or_default();
+        let server_log = server.log();
+        assert!(client.try_wait().is_none() || client_log.contains("Desynced"), "client exited:\n{client_log}");
+        let desynced = client_log.contains("Multiplayer desynchronisation") || server_log.contains("playerDesynced");
+        drop(client);
+        Some(desynced)
+    }
+
+    #[tokio::test]
+    async fn control_requests_keep_peers_in_sync() {
+        if let Some(desynced) = run(false).await {
+            assert!(!desynced, "the client desynced");
+        }
+    }
+
+    /// Proves the test above can fail: state that diverged before the join is caught.
+    #[tokio::test]
+    async fn desync_test_catches_a_desync() {
+        if let Some(desynced) = run(true).await {
+            assert!(desynced, "a deliberate desync went unnoticed");
+        }
     }
 }

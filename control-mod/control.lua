@@ -130,6 +130,11 @@ remote.add_interface('factorio-control', {
     return players ~= nil and players[player_index] == true
   end,
   lockdown = set_lockdown,
+  --- This mod's whole `storage` as a string with sorted keys. Desync tests write a hash of it into the map,
+  --- because multiplayer CRC checks cover the map but not mod storage.
+  state_digest = function()
+    return serpent.line(storage, { comment = false, sortkeys = true })
+  end,
 })
 
 commands.add_command('fctl', { 'factorio-control.command-help' }, function(command)
