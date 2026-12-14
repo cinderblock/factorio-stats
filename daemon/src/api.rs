@@ -13,7 +13,7 @@ mod pool;
 
 use std::convert::Infallible;
 use std::path::{Path as FsPath, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -35,7 +35,8 @@ use tower_http::services::{ServeDir, ServeFile};
 
 pub use hub::{Hub, IngestHealth, Snapshot, Status, WorldView, status};
 
-use crate::query::{self, SeriesQuery};
+use crate::fine::{self, FineStore};
+use crate::query::{self, Selection};
 use crate::state::WorldState;
 use crate::tiers::Tier;
 use cache::LiveCache;
@@ -54,17 +55,24 @@ pub struct AppState {
 struct Inner {
     pool: Arc<ReadPool>,
     hub: Hub,
+    fine: Arc<RwLock<FineStore>>,
     series: LiveCache<Arc<SeriesResult>>,
     rates: LiveCache<Bytes>,
 }
 
 impl AppState {
-    /// Open `readers` read connections and load every known world.
-    pub fn open(db: &FsPath, readers: usize) -> anyhow::Result<Self> {
+    /// Open `readers` read connections and load every known world. `fine` is the ingest thread's
+    /// [`crate::ingest::Ingestor::fine`].
+    pub fn open(db: &FsPath, readers: usize, fine: Arc<RwLock<FineStore>>) -> anyhow::Result<Self> {
         let worlds = query::worlds(&crate::db::open_reader(db)?).context("loading worlds")?;
         let pool = Arc::new(ReadPool::open(db, readers)?);
         let hub = Hub::new(worlds, STREAM_BACKLOG);
-        Ok(AppState { inner: Arc::new(Inner { pool, hub, series: LiveCache::default(), rates: LiveCache::default() }) })
+        let (series, rates) = (LiveCache::default(), LiveCache::default());
+        Ok(AppState { inner: Arc::new(Inner { pool, hub, fine, series, rates }) })
+    }
+
+    fn fine<T>(&self, f: impl FnOnce(&FineStore) -> T) -> T {
+        f(&self.inner.fine.read().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// Where the ingest thread publishes world updates.
@@ -203,7 +211,7 @@ pub struct SeriesParams {
 
 #[derive(Debug, Serialize)]
 pub struct SeriesResponse {
-    res: Tier,
+    res: &'static str,
     res_ticks: u64,
     data_version: String,
     /// `[bucket start tick, input, output]`, amounts per bucket.
@@ -221,8 +229,41 @@ struct SeriesResult {
     body: Bytes,
 }
 
-fn series_etag(version: &str, last_tick: u64, tier: Tier) -> String {
-    format!("\"{version}-{last_tick}-{}\"", tier.ticks())
+fn series_etag(version: &str, last_tick: u64, res_ticks: u64) -> String {
+    format!("\"{version}-{last_tick}-{res_ticks}\"")
+}
+
+/// Series resolutions: one second from memory (the last ten minutes only), or a stored tier.
+#[derive(Debug, Clone, Copy)]
+enum Res {
+    Fine,
+    Stored(Tier),
+}
+
+impl Res {
+    fn parse(s: Option<&str>) -> Result<Res, ApiError> {
+        match s {
+            None => Ok(Res::Stored(Tier::M1)),
+            Some("1s") => Ok(Res::Fine),
+            Some(r) => Tier::parse(r)
+                .map(Res::Stored)
+                .ok_or_else(|| ApiError::BadRequest(format!("res must be 1s, 1m, 10m or 1h, not {r}"))),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Res::Fine => "1s",
+            Res::Stored(t) => t.name(),
+        }
+    }
+
+    fn ticks(self) -> u64 {
+        match self {
+            Res::Fine => fine::TICKS,
+            Res::Stored(t) => t.ticks(),
+        }
+    }
 }
 
 async fn get_series(
@@ -231,10 +272,7 @@ async fn get_series(
     Query(p): Query<SeriesParams>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let tier = match p.res.as_deref() {
-        None => Tier::M1,
-        Some(r) => Tier::parse(r).ok_or_else(|| ApiError::BadRequest(format!("res must be 1m, 10m or 1h, not {r}")))?,
-    };
+    let res = Res::parse(p.res.as_deref())?;
     let from = p.from.unwrap_or(0);
     if p.to.is_some_and(|to| from > to) {
         return Err(ApiError::BadRequest("from is after to".into()));
@@ -242,10 +280,32 @@ async fn get_series(
     let world = app.world(&id)?;
     let if_none_match = headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok());
     // A client polling the live edge that already has the latest data: answer without touching the database.
-    if if_none_match == Some(series_etag(&world.state.data_version(), world.state.last_tick, tier).as_str()) {
+    if if_none_match == Some(series_etag(&world.state.data_version(), world.state.last_tick, res.ticks()).as_str()) {
         return Ok(StatusCode::NOT_MODIFIED.into_response());
     }
-    let key = format!("{}|{}|{:?}|{:?}|{tier:?}|{from}|{:?}", p.kind, p.name, p.quality, p.surface, p.to);
+    let key = format!("{}|{}|{:?}|{:?}|{res:?}|{from}|{:?}", p.kind, p.name, p.quality, p.surface, p.to);
+    let tier = match res {
+        Res::Stored(tier) => tier,
+        Res::Fine => {
+            // From memory, and always the live edge: never immutable.
+            let state = &world.state;
+            let to = p.to.unwrap_or(state.last_tick);
+            let selection = Selection {
+                kind: &p.kind,
+                name: &p.name,
+                quality: p.quality.as_deref(),
+                surface: p.surface.as_deref(),
+            };
+            let points = app.fine(|f| f.series(&id, &selection, from, to));
+            let version = state.data_version();
+            let etag = series_etag(&version, state.last_tick, res.ticks());
+            let body = SeriesResponse { res: res.name(), res_ticks: res.ticks(), data_version: version, points };
+            let mut response = Json(body).into_response();
+            response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+            response.headers_mut().insert(header::ETAG, HeaderValue::from_str(&etag).expect("ascii"));
+            return Ok(response);
+        }
+    };
     let to_param = p.to;
     let result = app
         .inner
@@ -256,19 +316,20 @@ async fn get_series(
             app.read(move |c| {
                 with_state(c, &id, |state| {
                     let to = to_param.unwrap_or(state.last_tick);
-                    let q = SeriesQuery {
+                    let q = Selection {
                         kind: &kind,
                         name: &name,
                         quality: quality.as_deref(),
                         surface: surface.as_deref(),
-                        tier,
-                        from,
-                        to,
                     };
-                    let points = query::series(c, &id, &q)?;
+                    let points = query::series(c, &id, &q, tier, from, to)?;
                     let version = state.data_version();
-                    let response =
-                        SeriesResponse { res: tier, res_ticks: tier.ticks(), data_version: version.clone(), points };
+                    let response = SeriesResponse {
+                        res: tier.name(),
+                        res_ticks: tier.ticks(),
+                        data_version: version.clone(),
+                        points,
+                    };
                     Ok(Arc::new(SeriesResult {
                         version,
                         last_tick: state.last_tick,
@@ -287,7 +348,7 @@ async fn get_series(
     let cache = if immutable { "public, max-age=31536000, immutable" } else { "no-cache" };
     response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     if !immutable {
-        let etag = series_etag(&result.version, result.last_tick, tier);
+        let etag = series_etag(&result.version, result.last_tick, tier.ticks());
         response.headers_mut().insert(header::ETAG, HeaderValue::from_str(&etag).expect("ascii"));
     }
     Ok(response)
@@ -301,7 +362,7 @@ fn json_bytes(body: Bytes) -> Response {
 pub struct RatesParams {
     kind: Option<String>,
     surface: Option<String>,
-    /// Window: 10m, 1h, 10h or 50h of game time.
+    /// Window: 5s, 1m, 10m, 1h, 10h or 50h of game time.
     window: Option<String>,
     limit: Option<usize>,
 }
@@ -311,16 +372,26 @@ async fn get_rates(
     Path(id): Path<String>,
     Query(p): Query<RatesParams>,
 ) -> Result<Response, ApiError> {
-    let (tier, buckets) = match p.window.as_deref().unwrap_or("10m") {
-        "10m" => (Tier::M1, 10),
-        "1h" => (Tier::M1, 60),
-        "10h" => (Tier::M10, 60),
-        "50h" => (Tier::H1, 50),
-        w => return Err(ApiError::BadRequest(format!("window must be 10m, 1h, 10h or 50h, not {w}"))),
+    let (res, buckets) = match p.window.as_deref().unwrap_or("10m") {
+        "5s" => (Res::Fine, 5),
+        "1m" => (Res::Fine, 60),
+        "10m" => (Res::Stored(Tier::M1), 10),
+        "1h" => (Res::Stored(Tier::M1), 60),
+        "10h" => (Res::Stored(Tier::M10), 60),
+        "50h" => (Res::Stored(Tier::H1), 50),
+        w => return Err(ApiError::BadRequest(format!("window must be 5s, 1m, 10m, 1h, 10h or 50h, not {w}"))),
     };
     let world = app.world(&id)?;
     let kind = p.kind.unwrap_or_else(|| "item".into());
     let limit = p.limit.unwrap_or(50);
+    let tier = match res {
+        Res::Stored(tier) => tier,
+        Res::Fine => {
+            let mut rates = app.fine(|f| f.rates(&id, world.state.last_tick, &kind, buckets, p.surface.as_deref()));
+            rates.truncate(limit);
+            return Ok(Json(rates).into_response());
+        }
+    };
     let key = format!("{kind}|{:?}|{tier:?}|{buckets}|{limit}", p.surface);
     let body = app
         .inner

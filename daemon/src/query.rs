@@ -24,25 +24,32 @@ pub fn world(conn: &Connection, id: &str) -> Result<Option<WorldState>> {
     Ok(json.map(|j| serde_json::from_str(&j)).transpose()?)
 }
 
-#[derive(Debug, Clone)]
-pub struct SeriesQuery<'a> {
+/// Which series to sum into one.
+#[derive(Debug, Clone, Copy)]
+pub struct Selection<'a> {
     pub kind: &'a str,
     pub name: &'a str,
     /// All qualities summed when absent.
     pub quality: Option<&'a str>,
     /// All surfaces summed when absent.
     pub surface: Option<&'a str>,
-    pub tier: Tier,
-    /// Inclusive tick range; bucket starts within it are returned.
-    pub from: u64,
-    pub to: u64,
+}
+
+impl Selection<'_> {
+    pub fn matches(&self, surface: &str, kind: &str, quality: &str, name: &str) -> bool {
+        kind == self.kind
+            && name == self.name
+            && self.quality.is_none_or(|q| q == quality)
+            && self.surface.is_none_or(|s| s == surface)
+    }
 }
 
 /// `[bucket start tick, input, output]`, amounts per bucket. Empty buckets are omitted.
 pub type Point = (u64, f64, f64);
 
-pub fn series(conn: &Connection, world: &str, q: &SeriesQuery) -> Result<Vec<Point>> {
-    let res = q.tier.ticks();
+/// Amounts per `tier` bucket for buckets starting in `[from, to]`.
+pub fn series(conn: &Connection, world: &str, q: &Selection, tier: Tier, from: u64, to: u64) -> Result<Vec<Point>> {
+    let res = tier.ticks();
     let mut stmt = conn.prepare_cached(
         "SELECT bucket, sum(input), sum(output) FROM (
              SELECT f.bucket, f.input, f.output FROM flow f JOIN series s ON s.id = f.series
@@ -55,7 +62,7 @@ pub fn series(conn: &Connection, world: &str, q: &SeriesQuery) -> Result<Vec<Poi
          ) GROUP BY bucket ORDER BY bucket",
     )?;
     let rows = stmt.query_map(
-        params![world, q.kind, q.name, q.quality, q.surface, res as i64, (q.from / res) as i64, (q.to / res) as i64],
+        params![world, q.kind, q.name, q.quality, q.surface, res as i64, (from / res) as i64, (to / res) as i64],
         |r| Ok((r.get::<_, i64>(0)? as u64 * res, r.get(1)?, r.get(2)?)),
     )?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -211,22 +218,24 @@ mod tests {
         (dir, ing)
     }
 
-    fn q(surface: Option<&'static str>, quality: Option<&'static str>) -> SeriesQuery<'static> {
-        SeriesQuery { kind: "item", name: "iron-plate", quality, surface, tier: Tier::M1, from: 0, to: u64::MAX / 2 }
+    fn q(surface: Option<&'static str>, quality: Option<&'static str>) -> Selection<'static> {
+        Selection { kind: "item", name: "iron-plate", quality, surface }
     }
 
     #[test]
     fn series_sums_surfaces_and_qualities_unless_filtered() {
         let (_d, ing) = setup();
         let c = ing.connection();
-        assert_eq!(series(c, "w", &q(None, None)).unwrap(), vec![(0, 181.0, 30.0), (3600, 120.0, 0.0)]);
+        let all = u64::MAX / 2;
         assert_eq!(
-            series(c, "w", &q(Some("nauvis"), Some("normal"))).unwrap(),
+            series(c, "w", &q(None, None), Tier::M1, 0, all).unwrap(),
+            vec![(0, 181.0, 30.0), (3600, 120.0, 0.0)]
+        );
+        assert_eq!(
+            series(c, "w", &q(Some("nauvis"), Some("normal")), Tier::M1, 0, all).unwrap(),
             vec![(0, 60.0, 0.0), (3600, 120.0, 0.0)]
         );
-        let mut only_second = q(None, None);
-        only_second.from = 3600;
-        assert_eq!(series(c, "w", &only_second).unwrap(), vec![(3600, 120.0, 0.0)]);
+        assert_eq!(series(c, "w", &q(None, None), Tier::M1, 3600, all).unwrap(), vec![(3600, 120.0, 0.0)]);
     }
 
     #[test]

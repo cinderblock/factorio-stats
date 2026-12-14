@@ -33,6 +33,14 @@ impl Tier {
         Tier::ALL.into_iter().find(|t| t.ticks() == ticks)
     }
 
+    pub const fn name(self) -> &'static str {
+        match self {
+            Tier::M1 => "1m",
+            Tier::M10 => "10m",
+            Tier::H1 => "1h",
+        }
+    }
+
     pub fn parse(s: &str) -> Option<Tier> {
         match s {
             "1m" => Some(Tier::M1),

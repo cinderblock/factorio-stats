@@ -3,9 +3,10 @@
 // immutable, so the browser cache keeps it indefinitely. Only the live edge is refetched as the game runs.
 
 import type { Point, Tier } from './api.ts';
-import { TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_MINUTE } from './format.ts';
+import { TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_MINUTE, TICKS_PER_SECOND } from './format.ts';
 
 export const TIER_TICKS: Record<Tier, number> = {
+  '1s': TICKS_PER_SECOND,
   '1m': TICKS_PER_MINUTE,
   '10m': 10 * TICKS_PER_MINUTE,
   '1h': TICKS_PER_HOUR,
@@ -14,8 +15,12 @@ export const TIER_TICKS: Record<Tier, number> = {
 /** Buckets per cacheable chunk. */
 export const CHUNK_BUCKETS = 1440;
 
+/** How far back the daemon keeps one-second buckets. */
+export const FINE_TICKS = 10 * TICKS_PER_MINUTE;
+
 /** The resolution to show a span of game time at: about 360 to 1500 points. Matches daemon retention. */
 export function tierFor(spanTicks: number): Tier {
+  if (spanTicks <= FINE_TICKS) return '1s';
   if (spanTicks <= 1 * TICKS_PER_DAY) return '1m';
   if (spanTicks <= 10 * TICKS_PER_DAY) return '10m';
   return '1h';

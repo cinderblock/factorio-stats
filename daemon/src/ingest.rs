@@ -3,12 +3,14 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::json;
 use tracing::{debug, info, warn};
 
+use crate::fine::{self, FineStore};
 use crate::protocol::{Backfill, Flow, PRECISIONS, Record, SAMPLES_PER_PRECISION};
 use crate::state::WorldState;
 use crate::tiers::{Tier, distribute};
@@ -70,6 +72,8 @@ pub struct Ingestor {
     retention: Retention,
     worlds: HashMap<String, World>,
     pending: Pending,
+    fine: Arc<RwLock<FineStore>>,
+    fine_batch: fine::Batch,
 }
 
 /// Bucket additions collected during a batch, flushed before commit, keyed by (table, series, tier, bucket).
@@ -96,7 +100,19 @@ fn now_ms() -> i64 {
 
 impl Ingestor {
     pub fn new(conn: Connection, retention: Retention) -> Self {
-        Ingestor { conn, retention, worlds: HashMap::new(), pending: HashMap::new() }
+        Ingestor {
+            conn,
+            retention,
+            worlds: HashMap::new(),
+            pending: HashMap::new(),
+            fine: Arc::default(),
+            fine_batch: fine::Batch::default(),
+        }
+    }
+
+    /// One-second buckets of recent live data, shared with the API.
+    pub fn fine(&self) -> Arc<RwLock<FineStore>> {
+        self.fine.clone()
     }
 
     pub fn connection(&self) -> &Connection {
@@ -122,6 +138,7 @@ impl Ingestor {
         if result.is_err() {
             self.worlds.remove(world_id);
             self.pending.clear();
+            self.fine_batch.clear();
         }
         result
     }
@@ -133,7 +150,7 @@ impl Ingestor {
         let mut changed = false;
         let mut result = Ok(());
         for record in records {
-            if let Err(e) = apply_record(&tx, &mut world, &mut self.pending, record, live) {
+            if let Err(e) = apply_record(&tx, &mut world, &mut self.pending, &mut self.fine_batch, record, live) {
                 result = Err(e);
                 break;
             }
@@ -155,6 +172,8 @@ impl Ingestor {
             )?;
         }
         tx.commit()?;
+        let last_tick = self.worlds[world_id].state.last_tick;
+        self.fine.write().unwrap_or_else(PoisonError::into_inner).apply(world_id, &mut self.fine_batch, last_tick);
         Ok(changed)
     }
 
@@ -229,7 +248,14 @@ impl Ingestor {
     }
 }
 
-fn apply_record(tx: &Transaction, world: &mut World, pending: &mut Pending, record: &Record, live: bool) -> Result<()> {
+fn apply_record(
+    tx: &Transaction,
+    world: &mut World,
+    pending: &mut Pending,
+    fine: &mut fine::Batch,
+    record: &Record,
+    live: bool,
+) -> Result<()> {
     let wall = live.then(now_ms);
     if let Record::Session(s) = record
         && world.state.live_start.is_some()
@@ -238,6 +264,7 @@ fn apply_record(tx: &Transaction, world: &mut World, pending: &mut Pending, reco
         // Pending bucket additions belong to the timeline being discarded's past, which is kept, so flush
         // them before deleting anything after the rollback point.
         flush(tx, pending)?;
+        fine.rewind(s.tick);
         rewind(tx, world, s.tick)?;
     }
     world.state.apply(record);
@@ -246,7 +273,7 @@ fn apply_record(tx: &Transaction, world: &mut World, pending: &mut Pending, reco
     }
     let id = world.state.id.clone();
     match record {
-        Record::Flow(flow) => apply_flow(tx, world, pending, flow)?,
+        Record::Flow(flow) => apply_flow(tx, world, pending, fine, flow)?,
         Record::BackfillStart { id: run, .. } => {
             flush(tx, pending)?;
             let n =
@@ -329,7 +356,13 @@ fn flush(tx: &Transaction, pending: &mut Pending) -> Result<()> {
 
 /// Turn cumulative counters into deltas, spread evenly over the time since the previous record of the same
 /// stream. The mod only writes a counter when it changed, so all of that change happened in that window.
-fn apply_flow(tx: &Transaction, world: &mut World, pending: &mut Pending, flow: &Flow) -> Result<()> {
+fn apply_flow(
+    tx: &Transaction,
+    world: &mut World,
+    pending: &mut Pending,
+    fine: &mut fine::Batch,
+    flow: &Flow,
+) -> Result<()> {
     let key = (flow.surface.clone(), flow.kind.clone());
     let stream = world.streams.get(&key).copied();
     let established = stream.is_some_and(|s| s.established);
@@ -359,6 +392,8 @@ fn apply_flow(tx: &Transaction, world: &mut World, pending: &mut Pending, flow: 
                     for tier in Tier::ALL {
                         add(pending, (Table::Flow, sid), tier, since..flow.tick, dir, delta);
                     }
+                    let key = (flow.surface.clone(), flow.kind.clone(), quality.clone(), name.clone());
+                    fine.add(&key, since, flow.tick, dir as usize, delta);
                 } else if delta < 0.0 {
                     warn!(world = %world.state.id, surface = %flow.surface, kind = %flow.kind, name, "counter decreased without a rollback; rebaselined");
                 }

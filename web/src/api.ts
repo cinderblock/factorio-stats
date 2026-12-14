@@ -1,9 +1,10 @@
 // Types and fetchers for the daemon's HTTP API (daemon/src/api.rs).
 
 export type Status = 'running' | 'idle' | 'stale' | 'unknown';
-export type Tier = '1m' | '10m' | '1h';
+/** `1s` comes from the daemon's memory and covers only the last ten minutes. */
+export type Tier = '1s' | '1m' | '10m' | '1h';
 export type Kind = 'item' | 'fluid' | 'build' | 'kill' | 'pollution';
-export type RateWindow = '10m' | '1h' | '10h' | '50h';
+export type RateWindow = '5s' | '1m' | '10m' | '1h' | '10h' | '50h';
 
 export interface Session {
   tick: number;

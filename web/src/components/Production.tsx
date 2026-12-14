@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { api, type Kind, type Rate, type RateWindow, type World } from '../api.ts';
-import { amount, duration, prettyName, TICKS_PER_DAY, TICKS_PER_HOUR } from '../format.ts';
+import { amount, duration, prettyName, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_MINUTE } from '../format.ts';
 import { useAsync, useSeries, type SeriesSelection } from '../hooks.ts';
 import { SeriesChart } from './SeriesChart.tsx';
 
@@ -12,9 +12,12 @@ const KINDS: { kind: Kind; label: string }[] = [
   { kind: 'pollution', label: 'Pollution' },
 ];
 
-const WINDOWS: RateWindow[] = ['10m', '1h', '10h', '50h'];
+const WINDOWS: RateWindow[] = ['5s', '1m', '10m', '1h', '10h', '50h'];
+/** Windows served from one-second buckets, which change every second rather than every minute. */
+const FINE_WINDOWS: RateWindow[] = ['5s', '1m'];
 
 const RANGES: { label: string; ticks: number }[] = [
+  { label: '10m', ticks: 10 * TICKS_PER_MINUTE },
   { label: '1h', ticks: TICKS_PER_HOUR },
   { label: '6h', ticks: 6 * TICKS_PER_HOUR },
   { label: '1d', ticks: TICKS_PER_DAY },
@@ -52,17 +55,18 @@ export function Production({ world }: { world: World }) {
   const [window, setWindow] = useState<RateWindow>('10m');
   const [surface, setSurface] = useState<string>('');
   const [selected, setSelected] = useState<SeriesSelection>();
-  const [range, setRange] = useState(RANGES[1]!.ticks);
+  const [range, setRange] = useState(RANGES[2]!.ticks);
 
-  // Rates change at most once per collection cycle.
-  const cycle = Math.floor(world.last_tick / (world.session?.interval ?? 3600));
+  // Rates change at most once per collection cycle, and stored windows only once per minute bucket.
+  const interval = world.session?.interval ?? TICKS_PER_MINUTE;
+  const cycle = Math.floor(world.last_tick / (FINE_WINDOWS.includes(window) ? interval : TICKS_PER_MINUTE));
   const rates = useAsync(
     () => api.rates(world.id, { kind, window, surface: surface || undefined, limit: 40 }),
     [world.id, world.data_version, kind, window, surface, cycle].join('|'),
   );
 
   const selection = selected && { ...selected, surface: surface || undefined };
-  const span = Math.min(range, Math.max(world.last_tick, TICKS_PER_HOUR));
+  const span = Math.min(range, Math.max(world.last_tick, 10 * TICKS_PER_MINUTE));
   const series = useSeries(world, selection, span);
 
   const surfaces = useMemo(

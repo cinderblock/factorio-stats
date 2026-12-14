@@ -7,12 +7,16 @@ A web dashboard that rivals the in-game production statistics of any server, fed
 ## Environment
 
 - Factorio 2.1.24 standalone: `~/Downloads/Factorio_2.1.24/bin/x64/factorio.exe` (`FACTORIO_BIN` for `cargo test --test factorio`).
-- Layout: `mod/` (exporter), `daemon/` (Rust, SQLite, axum + SSE), `web/` (Bun + Vite + React 19), `tests/factorio/` (in-game test mod).
+- Layout: `mod/` (exporter), `daemon/` (Rust, SQLite, axum + SSE), `web/` (Bun + Vite + React 19), `tests/factorio/` (in-game test mods: `factorio-stats-tests` scenarios, `factorio-stats-bench` synthetic load).
+- UPS measurement: `FACTORIO_BIN=... cargo test --release --test factorio ups_cost -- --ignored --nocapture` (about 3 minutes).
 
 ## Decisions already made
 
 - No polling over RCON. Occasional commands that express intent ("stream me data since tick N") are fine (user, 2026-12-14).
 - Web→game control (chat, circuits, events, admin actions) is a separate companion layer, designed in its own thread.
+- User approved the recommendations for open questions 1–4 on 2026-12-14 ("i trust your recommendation. do it"): order 4, then 2 with 3, then 1.
+- Default collection interval is 60 ticks (1 s), based on the measurements below.
+- The 1 s tier lives in daemon memory (last 10 min), not SQLite: a row per changing counter per second is too much disk churn, and the minute tier carries the same totals.
 
 ## Findings / gotchas
 
@@ -24,20 +28,24 @@ A web dashboard that rivals the in-game production statistics of any server, fed
 - `LuaFlowStatistics::input_counts` sums qualities; `*_quality_counts` gives the per-quality breakdown, with fluids and pollution under `normal`.
 - `ticks_played` advances even while the game is tick-paused.
 - Series/rates read the world state and the data in one SQLite read transaction, so a response never pairs new data with an old data version (which an immutable response would otherwise pin in browsers forever).
+- `--create save.zip` runs mods' `on_init`, so a load mod can build a benchmark save; `--benchmark-verbose all` prints per-tick CSV in ns with a `scriptUpdate` column.
+- 1 s collection cost breakdown (extreme load, before optimizing, +6.6 ms/tick): `helpers.table_to_json` 3.3 ms, `helpers.write_file` 2.6 ms (one call per record, each opens the file), reading counts 0.4 ms, diff 0.2 ms. Fixed with a plain-Lua JSON encoder and writes buffered to once per 10 ticks: +3.7 ms.
+- `helpers.write_file` costs roughly 4 ms per 88 KB on this machine, so bytes written matter, not just call count.
+- Backfill at 600 reads in one tick cost +3.2 ms/tick. Now reads are split across ticks (a prototype is re-read if a sample closes part way) and samples older than the map are skipped; default budget 100 reads: +0.4–0.6 ms.
+- Sorting a few thousand backfill entries in Lua is a visible spike; dropped (order is stable in `storage` anyway).
+- A one-off 1.26 s script spike in one benchmark run did not reproduce with profiling; likely antivirus or disk.
+- Per-surface item reads are the remaining p99 spike at 1 s (about 4 ms for 1,500 counters on one surface): `input_quality_counts` is one engine call per surface and kind.
 
 ## Progress
 
 - [x] Mod, daemon, web, docs, CI committed (`eb5728e`..`62ee005`), not pushed.
-- [x] 4. Many viewers: the ingest thread publishes its in-memory world state to a hub that serializes it once and broadcasts it; live-edge series/rates are computed once per world revision (single-flight) and shared; read-connection pool (`--readers`, `query_only`); `/health` (503 while ingest fails). Default ports moved to 34190 (daemon) / 34191 (vite).
-- [ ] **Current:** 2. Measure UPS cost of 1 s collection (synthetic heavy save, `--benchmark`), then make it the default if cheap.
-- [ ] 3. Fine tier for the live edge.
-- [ ] 1. Supervised stdio transport behind a `Transport` seam (file backend kept).
-
-User approved the recommendations for questions 1–4 on 2026-12-14 ("i trust your recommendation. do it").
+- [x] 4. Many viewers (`6690e8b`): hub serializes each world update once; live-edge series/rates computed once per world revision; read pool; `/health`. Default ports 34190 (daemon) / 34191 (vite) (`e51344a`).
+- [x] 2. Measured (`ups_cost`, README table). Mod: cycles paced over the interval (`tasks-per-tick` removed), buffered writes, Lua JSON encoder, split backfill reads, default interval 1 s.
+- [x] 3. Fine tier: daemon `fine.rs` (1 s buckets, 10 min, in memory, rollback-aware); `res=1s` series and `5s`/`1m` rate windows; dashboard 10m range and 5s/1m windows.
+- [ ] **Current:** 1. Supervised stdio transport behind a `Transport` seam (file backend kept).
 
 ## Open questions
 
-1. **Transport.** Files work. The lower-latency option without disk is for the daemon to supervise the server process, reading mod `print()` output on stdout and sending commands on stdin, behind a `Transport` trait with the file backend kept. Recommend: do it once 1 s updates land, since that's where the file poll latency starts to matter.
-2. **1-second updates.** Feasible to try: the interval is already a setting (60 ticks). Needs a UPS measurement on a big save (`--benchmark` with and without the mod) and a 1 s (or 5 s) tier with short retention in the daemon. Recommend: measure first.
-3. **Finer than 1 minute in storage.** Add a 1 s tier kept for about 1 hour, plus 5 s for about 1 day, to match the in-game 5s/1m/10m windows. Recommend yes, together with 2.
-4. **Many viewers.** The SSE handler re-reads the world from SQLite once per viewer per update through a single reader mutex, and each viewer re-queries rates every cycle. Fine for tens of viewers. Recommend: build each update's JSON once and broadcast it, and cache rates per (data version, cycle). Small change.
+1. **Transport.** The lower-latency option without disk is for the daemon to supervise the server process, reading mod `print()` output on stdout and sending commands on stdin, behind a `Transport` trait with the file backend kept. Approved; next.
+2. **Per-surface read spike.** Splitting a surface's item stats into input and output tasks would halve the p99, but needs the protocol to track streams per direction. Recommend: leave until someone hits it.
+3. **Native `<select>`s** for world and surface in the dashboard conflict with the UI preference (segmented controls / chips). Recommend: replace when next touching the dashboard UI.

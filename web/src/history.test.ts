@@ -4,7 +4,9 @@ import { TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_MINUTE } from './format.ts';
 import type { Point } from './api.ts';
 
 describe('tierFor', () => {
-  test('minutes up to a day, then ten minutes, then hours', () => {
+  test('seconds for the last ten minutes, minutes up to a day, then ten minutes, then hours', () => {
+    expect(tierFor(10 * TICKS_PER_MINUTE)).toBe('1s');
+    expect(tierFor(10 * TICKS_PER_MINUTE + 1)).toBe('1m');
     expect(tierFor(6 * TICKS_PER_HOUR)).toBe('1m');
     expect(tierFor(TICKS_PER_DAY)).toBe('1m');
     expect(tierFor(3 * TICKS_PER_DAY)).toBe('10m');

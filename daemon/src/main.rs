@@ -67,7 +67,6 @@ async fn main() -> Result<()> {
     let args = Args::parse();
 
     let writer = db::open_and_migrate(&args.db)?;
-    let state = api::AppState::open(&args.db, args.readers)?;
     let ingestor = Ingestor::new(
         writer,
         Retention {
@@ -75,6 +74,7 @@ async fn main() -> Result<()> {
             ten_minute_ticks: args.keep_ten_minutes_hours * TICKS_PER_HOUR,
         },
     );
+    let state = api::AppState::open(&args.db, args.readers, ingestor.fine())?;
     let root = args.script_output.join("factorio-stats");
     info!(root = %root.display(), db = %args.db.display(), "watching for mod output");
     let tailer = Tailer { root, delete_consumed: !args.keep_files };

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use factorio_stats::ingest::{Ingestor, Retention};
-use factorio_stats::query::{self, SeriesQuery};
+use factorio_stats::query::{self, Selection};
 use factorio_stats::tail::Tailer;
 use factorio_stats::tiers::Tier;
 use serde_json::Value;
@@ -52,21 +52,27 @@ struct Sandbox {
 }
 
 impl Sandbox {
+    /// The exporter and the test-scenario mod, without Space Age.
     fn new(bin: PathBuf) -> Self {
+        Sandbox::with(bin, "factorio-stats-tests", false)
+    }
+
+    /// The exporter plus one of the mods under tests/factorio.
+    fn with(bin: PathBuf, test_mod: &str, space_age: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_path_buf();
         let mods = root.join("mods");
         copy_dir(&repo().join("mod"), &mods.join("factorio-stats"));
-        copy_dir(&repo().join("tests/factorio/factorio-stats-tests"), &mods.join("factorio-stats-tests"));
+        copy_dir(&repo().join("tests/factorio").join(test_mod), &mods.join(test_mod));
         let enabled = |name: &str, on: bool| format!(r#"{{"name":"{name}","enabled":{on}}}"#);
         let list = [
             enabled("base", true),
             enabled("factorio-stats", true),
-            enabled("factorio-stats-tests", true),
+            enabled(test_mod, true),
             enabled("quality", true),
             enabled("recycler", true),
-            enabled("space-age", false),
-            enabled("elevated-rails", false),
+            enabled("space-age", space_age),
+            enabled("elevated-rails", space_age),
         ];
         fs::write(mods.join("mod-list.json"), format!(r#"{{"mods":[{}]}}"#, list.join(","))).unwrap();
         fs::write(
@@ -77,19 +83,25 @@ impl Sandbox {
         Sandbox { _dir: dir, root, bin }
     }
 
-    /// Run a scenario from the test mod; returns its stdout. Panics with the log if it fails.
-    fn run_scenario(&self, name: &str) -> String {
+    /// Run the game headless with this sandbox's config and mods; returns its stdout. Panics with the log if
+    /// it fails.
+    fn run(&self, args: &[&str]) -> String {
         let out = Command::new(&self.bin)
             .arg("--config")
             .arg(slash(&self.root.join("config.ini")))
             .arg("--mod-directory")
             .arg(slash(&self.root.join("mods")))
-            .args(["--test-scenario", &format!("factorio-stats-tests/{name}"), "--test-ticks", "60000"])
+            .args(args)
             .output()
             .expect("running Factorio");
         let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-        assert!(out.status.success(), "scenario {name} failed ({}):\n{stdout}", out.status);
+        assert!(out.status.success(), "factorio {args:?} failed ({}):\n{stdout}", out.status);
         stdout
+    }
+
+    /// Run a scenario from the test mod; returns its stdout.
+    fn run_scenario(&self, name: &str) -> String {
+        self.run(&["--test-scenario", &format!("factorio-stats-tests/{name}"), "--test-ticks", "60000"])
     }
 
     fn script_output(&self) -> PathBuf {
@@ -202,15 +214,10 @@ fn game_to_daemon() {
     let points = query::series(
         conn,
         world,
-        &SeriesQuery {
-            kind: "item",
-            name: "iron-plate",
-            quality: Some("normal"),
-            surface: None,
-            tier: Tier::M1,
-            from: 0,
-            to: state.last_tick,
-        },
+        &Selection { kind: "item", name: "iron-plate", quality: Some("normal"), surface: None },
+        Tier::M1,
+        0,
+        state.last_tick,
     )
     .unwrap();
     let total: f64 = points.iter().map(|p| p.1).sum();
@@ -222,4 +229,72 @@ fn game_to_daemon() {
     assert_eq!(points[0].0, 0);
     assert!(per_minute.len() >= 4, "{per_minute:?}");
     assert!(per_minute[..4].iter().all(|v| (v - 600.0).abs() < 600.0 * 0.05), "steady 600/min: {per_minute:?}");
+}
+
+/// Per-tick timings from `--benchmark-verbose all`, in milliseconds: (whole update, script update).
+fn benchmark_ticks(stdout: &str) -> Vec<(f64, f64)> {
+    let mut lines = stdout.lines().skip_while(|l| !l.starts_with("tick,"));
+    let header: Vec<&str> = lines.next().expect("benchmark output has a header").split(',').collect();
+    let col = |name: &str| header.iter().position(|h| *h == name).unwrap_or_else(|| panic!("no {name} column"));
+    let (whole, script) = (col("wholeUpdate"), col("scriptUpdate"));
+    lines
+        .take_while(|l| l.starts_with('t'))
+        .map(|l| {
+            let f: Vec<&str> = l.split(',').collect();
+            let ms = |i: usize| f[i].parse::<f64>().unwrap() / 1e6;
+            (ms(whole), ms(script))
+        })
+        .collect()
+}
+
+fn mean_and_p99(mut v: Vec<f64>) -> (f64, f64) {
+    v.sort_by(f64::total_cmp);
+    (v.iter().sum::<f64>() / v.len() as f64, v[v.len() * 99 / 100])
+}
+
+/// What the exporter costs the game, measured with the game's own benchmark mode under synthetic loads
+/// (tests/factorio/factorio-stats-bench): every item at every quality and every fluid on 25 surfaces, about
+/// 38,500 counters, all changing every second ("extreme", far beyond a real base) or one in ten ("large").
+/// Prints per-tick script time with the exporter off, at a one-minute interval, and at one second, before and
+/// during a backfill. A measurement, not a check:
+///
+/// `FACTORIO_BIN=... cargo test --release --test factorio ups_cost -- --ignored --nocapture`
+#[test]
+#[ignore = "measurement; takes a few minutes"]
+fn ups_cost() {
+    let Some(bin) = factorio() else { return };
+    // The backfill starts 721 ticks in; collection alone is measured before it, backfill plus collection after.
+    let (collecting, backfilling) = (100..720, 1200..4800);
+    println!("load, exporter | collecting: script ms (p99), whole ms | backfilling: script ms (p99), whole ms");
+    let loads = [("extreme", 1), ("large", 10)];
+    let exporters = [("off", false, 3600), ("1 min", true, 3600), ("1 s", true, 60)];
+    for ((load, sparse), (exporter, enabled, interval)) in loads.iter().flat_map(|l| exporters.map(|e| (*l, e))) {
+        let sandbox = Sandbox::with(bin.clone(), "factorio-stats-bench", true);
+        fs::write(
+            sandbox.root.join("mods/factorio-stats-bench/config.lua"),
+            format!("return {{ enabled = {enabled}, interval = {interval}, sparse = {sparse} }}\n"),
+        )
+        .unwrap();
+        let save = slash(&sandbox.root.join("bench.zip"));
+        sandbox.run(&["--create", &save]);
+        let stdout = sandbox.run(&[
+            "--benchmark",
+            &save,
+            "--benchmark-ticks",
+            &backfilling.end.to_string(),
+            "--benchmark-runs",
+            "1",
+            "--benchmark-verbose",
+            "all",
+        ]);
+        let ticks = benchmark_ticks(&stdout);
+        assert_eq!(ticks.len(), backfilling.end, "one line per tick");
+        let summary = |range: std::ops::Range<usize>| {
+            let (script, p99) = mean_and_p99(ticks[range.clone()].iter().map(|t| t.1).collect());
+            let (whole, _) = mean_and_p99(ticks[range].iter().map(|t| t.0).collect());
+            format!("{script:6.2} ({p99:6.2}), {whole:6.2}")
+        };
+        let name = format!("{load}, {exporter}");
+        println!("{name:14} | {:>36} | {:>37}", summary(collecting.clone()), summary(backfilling.clone()));
+    }
 }

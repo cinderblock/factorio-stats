@@ -90,6 +90,11 @@ export function useSeries(
     : '';
   return useAsync(async () => {
     if (!selection) return { tier, points: [] };
+    // One-second buckets are only the live edge, never settled: one request, no caching.
+    if (tier === '1s') {
+      const { points } = await api.series(world.id, { ...selection, res: tier, from, to });
+      return { tier, points: perMinute(fillGaps(points, tier, to - TIER_TICKS[tier]), tier) };
+    }
     const parts = await Promise.all(
       chunks(from, to, tier, settled).map(c => {
         const params = { ...selection, res: tier, from: c.from, to: c.to };

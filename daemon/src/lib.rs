@@ -2,6 +2,7 @@
 
 pub mod api;
 pub mod db;
+pub mod fine;
 pub mod ingest;
 pub mod protocol;
 pub mod query;

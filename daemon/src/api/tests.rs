@@ -43,7 +43,7 @@ fn fixture() -> Fixture {
     lines.extend((1..=20u64).map(|minute| flow(minute, minute * 60)));
     let records: Vec<_> = lines.iter().map(|l| parse(l).unwrap()).collect();
     ing.apply("w", &records, None).unwrap();
-    let state = AppState::open(&path, 2).unwrap();
+    let state = AppState::open(&path, 2, ing.fine()).unwrap();
     Fixture { _dir: dir, app: router(state.clone(), None), state, ing }
 }
 
@@ -107,9 +107,27 @@ async fn series_rejects_bad_parameters() {
     let f = fixture();
     let (status, _, body) = get(&f.app, "/api/worlds/w/series?kind=item&name=x&res=5m").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(body["error"].as_str().unwrap().contains("1m"));
+    assert!(body["error"].as_str().unwrap().contains("1s, 1m"));
     let (status, _, _) = get(&f.app, "/api/worlds/w/series?kind=item&name=x&from=10&to=5").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn last_ten_minutes_at_one_second() {
+    let f = fixture();
+    // One plate per second throughout; only the last ten minutes are kept at this resolution.
+    let (status, headers, body) = get(&f.app, "/api/worlds/w/series?kind=item&name=iron-plate&res=1s").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CACHE_CONTROL], "no-cache");
+    assert_eq!((body["res"].as_str(), body["res_ticks"].as_u64()), (Some("1s"), Some(60)));
+    let points = body["points"].as_array().unwrap();
+    assert_eq!(points.len(), 600);
+    assert_eq!(points[0], serde_json::json!([36000, 1.0, 0.0]));
+    assert_eq!(points[599][0], 71940);
+    let (_, _, rates) = get(&f.app, "/api/worlds/w/rates?kind=item&window=1m").await;
+    assert_eq!((rates[0]["name"].as_str(), rates[0]["input"].as_f64()), (Some("iron-plate"), Some(60.0)));
+    let (_, _, rates) = get(&f.app, "/api/worlds/w/rates?kind=item&window=5s").await;
+    assert_eq!(rates[0]["input"], 60.0);
 }
 
 #[tokio::test]
@@ -249,7 +267,7 @@ async fn serves_the_dashboard_with_cache_headers() {
     std::fs::write(web.join("assets/app-abc123.js"), "console.log(1)").unwrap();
     let path = dir.path().join("t.db");
     drop(crate::db::open_and_migrate(&path).unwrap());
-    let app = router(AppState::open(&path, 1).unwrap(), Some(web));
+    let app = router(AppState::open(&path, 1, Default::default()).unwrap(), Some(web));
 
     let res = app.clone().oneshot(Request::get("/assets/app-abc123.js").body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
