@@ -27,7 +27,7 @@ struct Args {
     db: PathBuf,
 
     /// Address to serve the API (and the dashboard, with --web-dir) on.
-    #[arg(long, env = "FACTORIO_STATS_LISTEN", default_value = "127.0.0.1:3000")]
+    #[arg(long, env = "FACTORIO_STATS_LISTEN", default_value = "127.0.0.1:34190")]
     listen: SocketAddr,
 
     /// Built dashboard to serve (web/dist).
