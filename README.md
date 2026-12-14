@@ -69,6 +69,9 @@ an environment variable; see `factorio-stats --help`. By default it deletes outp
 Retention is measured in game time: 1-minute buckets for 7 days, 10-minute buckets for 90 days, hourly
 forever (`--keep-minutes-hours`, `--keep-ten-minutes-hours`).
 
+`GET /health` answers 200 with the number of worlds and open live streams, or 503 while reading the mod's
+output is failing.
+
 ### 3. Reverse proxy (optional)
 
 The live stream is server-sent events, so turn off proxy buffering for it:
@@ -95,6 +98,8 @@ location /api/stream {
   atomically together with its read position, so a crash never applies a record twice.
 - **Caching.** Finished history is served with `Cache-Control: immutable` under a data version that changes
   only on rollbacks or a new backfill, so browsers fetch history once and then only the live edge.
+- **Many viewers.** Each world update is serialized once and the same bytes go to every open dashboard.
+  The live-edge queries every dashboard makes after an update run once and are shared until the next one.
 
 ## Development
 

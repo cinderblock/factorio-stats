@@ -10,7 +10,25 @@ use crate::protocol::parse;
 struct Fixture {
     _dir: tempfile::TempDir,
     app: Router,
-    updates: broadcast::Sender<String>,
+    state: AppState,
+    ing: Ingestor,
+}
+
+fn flow(minute: u64, amount: u64) -> String {
+    format!(
+        r#"{{"type":"flow","tick":{},"surface":"nauvis","kind":"item","full":false,"input":{{"normal":{{"iron-plate":{}}}}},"output":{{}}}}"#,
+        minute * 3600,
+        amount
+    )
+}
+
+impl Fixture {
+    /// Ingest records the way the daemon does, then publish the world as the ingest thread would.
+    fn ingest(&mut self, lines: &[String]) {
+        let records: Vec<_> = lines.iter().map(|l| parse(l).unwrap()).collect();
+        self.ing.apply("w", &records, None).unwrap();
+        self.state.hub().publish(self.ing.state("w").unwrap().clone());
+    }
 }
 
 fn fixture() -> Fixture {
@@ -22,18 +40,11 @@ fn fixture() -> Fixture {
         r#"{"type":"flow","tick":0,"surface":"nauvis","kind":"item","full":true,"input":{},"output":{}}"#.to_owned(),
         r#"{"type":"player","event":"joined","name":"cam","tick":10}"#.to_owned(),
     ];
-    for minute in 1..=20u64 {
-        lines.push(format!(
-            r#"{{"type":"flow","tick":{},"surface":"nauvis","kind":"item","full":false,"input":{{"normal":{{"iron-plate":{}}}}},"output":{{}}}}"#,
-            minute * 3600,
-            minute * 60
-        ));
-    }
+    lines.extend((1..=20u64).map(|minute| flow(minute, minute * 60)));
     let records: Vec<_> = lines.iter().map(|l| parse(l).unwrap()).collect();
     ing.apply("w", &records, None).unwrap();
-    let (updates, _) = broadcast::channel(16);
-    let app = router(AppState::new(crate::db::open(&path).unwrap(), updates.clone()), None);
-    Fixture { _dir: dir, app, updates }
+    let state = AppState::open(&path, 2).unwrap();
+    Fixture { _dir: dir, app: router(state.clone(), None), state, ing }
 }
 
 async fn get(app: &Router, uri: &str) -> (StatusCode, HeaderMap, serde_json::Value) {
@@ -118,7 +129,7 @@ async fn rates_catalog_and_events() {
 
 #[tokio::test]
 async fn stream_sends_current_state_then_updates() {
-    let f = fixture();
+    let mut f = fixture();
     let res = f.app.clone().oneshot(Request::get("/api/stream?world=w").body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(res.headers()[header::CONTENT_TYPE], "text/event-stream");
     let mut body = res.into_body();
@@ -126,10 +137,107 @@ async fn stream_sends_current_state_then_updates() {
     let text = String::from_utf8_lossy(&first);
     assert!(text.starts_with("event: world\ndata: {"), "{text}");
     assert!(text.contains("\"id\":\"w\""));
-    f.updates.send("other".into()).unwrap();
-    f.updates.send("w".into()).unwrap();
+    f.state.hub().publish(WorldState::new("other"));
+    f.state.hub().publish(f.ing.state("w").unwrap().clone());
     let next = body.frame().await.unwrap().unwrap().into_data().unwrap();
     assert!(String::from_utf8_lossy(&next).contains("\"id\":\"w\""), "only the requested world is sent");
+}
+
+#[tokio::test]
+async fn every_viewer_gets_the_same_serialized_update() {
+    let mut f = fixture();
+    let mut bodies = Vec::new();
+    for _ in 0..50 {
+        let res =
+            f.app.clone().oneshot(Request::get("/api/stream?world=w").body(Body::empty()).unwrap()).await.unwrap();
+        let mut body = res.into_body();
+        body.frame().await.unwrap().unwrap(); // initial state
+        bodies.push(body);
+    }
+    let (_, _, health) = get(&f.app, "/health").await;
+    assert_eq!(health["viewers"], 50);
+
+    let mut direct = f.state.hub().subscribe();
+    f.ingest(&[flow(21, 99)]);
+    let published = direct.recv().await.unwrap();
+    assert!(published.json.contains("\"last_tick\":75600"));
+    for body in &mut bodies {
+        let frame = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(&frame[..], format!("event: world\ndata: {}\n\n", published.json).as_bytes());
+    }
+}
+
+#[tokio::test]
+async fn a_lagging_viewer_skips_to_the_current_state() {
+    let f = fixture();
+    let res = f.app.clone().oneshot(Request::get("/api/stream?world=w").body(Body::empty()).unwrap()).await.unwrap();
+    let mut body = res.into_body();
+    body.frame().await.unwrap().unwrap();
+    let mut state = f.state.hub().get("w").unwrap().state.clone();
+    for tick in 1..=STREAM_BACKLOG as u64 + 10 {
+        state.last_tick = 100_000 + tick;
+        f.state.hub().publish(state.clone());
+    }
+    // The oldest updates were dropped; the stream resumes with the current state rather than stalling.
+    let mut last = String::new();
+    while !last.contains(&format!("\"last_tick\":{}", state.last_tick)) {
+        last = String::from_utf8_lossy(&body.frame().await.unwrap().unwrap().into_data().unwrap()).into_owned();
+    }
+}
+
+#[tokio::test]
+async fn live_edge_queries_run_once_per_update() {
+    let mut f = fixture();
+    let url = "/api/worlds/w/rates?kind=item&window=10m";
+    let (_, _, before) = get(&f.app, url).await;
+    // Data written without a publish (as between a commit and its publish) is not seen yet: the cached answer
+    // for this revision is reused rather than queried again.
+    let records = [parse(&flow(21, 6000)).unwrap()];
+    f.ing.apply("w", &records, None).unwrap();
+    let (_, _, cached) = get(&f.app, url).await;
+    assert_eq!(cached, before);
+    f.state.hub().publish(f.ing.state("w").unwrap().clone());
+    let (_, _, after) = get(&f.app, url).await;
+    assert_ne!(after, before);
+
+    // Same for the live edge of a series, which also carries the state it was computed from.
+    let series = "/api/worlds/w/series?kind=item&name=iron-plate&res=1m";
+    let (_, headers, body) = get(&f.app, series).await;
+    assert_eq!(body["points"].as_array().unwrap().len(), 21);
+    assert_eq!(headers[header::ETAG], "\"0.0-75600-3600\"");
+}
+
+#[tokio::test]
+async fn status_is_republished_when_a_server_goes_quiet() {
+    let mut f = fixture();
+    f.ing.apply("w", &[], None).unwrap();
+    let mut state = f.ing.state("w").unwrap().clone();
+    state.last_seen = Some(hub::now_ms());
+    f.state.hub().publish(state);
+    let mut updates = f.state.hub().subscribe();
+    f.state.hub().refresh_at(hub::now_ms());
+    assert!(updates.try_recv().is_err(), "nothing changed");
+    f.state.hub().refresh_at(hub::now_ms() + 10 * 60_000);
+    let update = updates.try_recv().unwrap();
+    assert_eq!(update.status, Status::Stale, "cam is still online");
+    assert!(update.json.contains("\"status\":\"stale\""));
+    f.state.hub().refresh_at(hub::now_ms() + 11 * 60_000);
+    assert!(updates.try_recv().is_err(), "published once per change");
+}
+
+#[tokio::test]
+async fn health_reports_ingest_failures() {
+    let f = fixture();
+    let (status, _, body) = get(&f.app, "/health").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["worlds"], 1);
+    f.state.hub().ingest_failed("disk on fire".into());
+    let (status, _, body) = get(&f.app, "/health").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["ingest"]["error"], "disk on fire");
+    f.state.hub().ingest_ok();
+    let (status, _, _) = get(&f.app, "/health").await;
+    assert_eq!(status, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -141,8 +249,7 @@ async fn serves_the_dashboard_with_cache_headers() {
     std::fs::write(web.join("assets/app-abc123.js"), "console.log(1)").unwrap();
     let path = dir.path().join("t.db");
     drop(crate::db::open_and_migrate(&path).unwrap());
-    let (updates, _) = broadcast::channel(1);
-    let app = router(AppState::new(crate::db::open(&path).unwrap(), updates), Some(web));
+    let app = router(AppState::open(&path, 1).unwrap(), Some(web));
 
     let res = app.clone().oneshot(Request::get("/assets/app-abc123.js").body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);

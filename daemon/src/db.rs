@@ -102,6 +102,13 @@ pub fn open(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
+/// Open a connection for queries only; any write through it fails.
+pub fn open_reader(path: &Path) -> Result<Connection> {
+    let conn = open(path)?;
+    conn.pragma_update(None, "query_only", true)?;
+    Ok(conn)
+}
+
 /// Open and create or check the schema. Call once, from the writer, before opening readers.
 pub fn open_and_migrate(path: &Path) -> Result<Connection> {
     let conn = open(path)?;

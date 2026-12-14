@@ -23,11 +23,17 @@ A web dashboard that rivals the in-game production statistics of any server, fed
 - `helpers.write_file(..., for_player=0)` writes nothing in `--benchmark` / single player; `nil` writes locally. Confirmed `0` writes on a real dedicated server.
 - `LuaFlowStatistics::input_counts` sums qualities; `*_quality_counts` gives the per-quality breakdown, with fluids and pollution under `normal`.
 - `ticks_played` advances even while the game is tick-paused.
+- Series/rates read the world state and the data in one SQLite read transaction, so a response never pairs new data with an old data version (which an immutable response would otherwise pin in browsers forever).
 
 ## Progress
 
 - [x] Mod, daemon, web, docs, CI committed (`eb5728e`..`62ee005`), not pushed.
-- [ ] Open questions below.
+- [x] 4. Many viewers: the ingest thread publishes its in-memory world state to a hub that serializes it once and broadcasts it; live-edge series/rates are computed once per world revision (single-flight) and shared; read-connection pool (`--readers`, `query_only`); `/health` (503 while ingest fails). Default ports moved to 34190 (daemon) / 34191 (vite).
+- [ ] **Current:** 2. Measure UPS cost of 1 s collection (synthetic heavy save, `--benchmark`), then make it the default if cheap.
+- [ ] 3. Fine tier for the live edge.
+- [ ] 1. Supervised stdio transport behind a `Transport` seam (file backend kept).
+
+User approved the recommendations for questions 1–4 on 2026-12-14 ("i trust your recommendation. do it").
 
 ## Open questions
 

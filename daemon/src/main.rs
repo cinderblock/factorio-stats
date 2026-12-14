@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use tokio::sync::broadcast;
 use tracing::{error, info};
 
 use factorio_stats::ingest::{Ingestor, Retention};
@@ -49,6 +48,10 @@ struct Args {
     /// Keep output files after reading them instead of deleting them.
     #[arg(long)]
     keep_files: bool,
+
+    /// Database connections for answering API requests.
+    #[arg(long, env = "FACTORIO_STATS_READERS", default_value_t = 4)]
+    readers: usize,
 }
 
 const PRUNE_EVERY: Duration = Duration::from_secs(600);
@@ -64,7 +67,7 @@ async fn main() -> Result<()> {
     let args = Args::parse();
 
     let writer = db::open_and_migrate(&args.db)?;
-    let reader = db::open(&args.db)?;
+    let state = api::AppState::open(&args.db, args.readers)?;
     let ingestor = Ingestor::new(
         writer,
         Retention {
@@ -76,18 +79,18 @@ async fn main() -> Result<()> {
     info!(root = %root.display(), db = %args.db.display(), "watching for mod output");
     let tailer = Tailer { root, delete_consumed: !args.keep_files };
 
-    let (updates, _) = broadcast::channel(256);
     let stop = Arc::new(AtomicBool::new(false));
     let ingest = {
-        let updates = updates.clone();
+        let hub = state.hub().clone();
         let stop = stop.clone();
         let poll = Duration::from_millis(args.poll_ms);
         std::thread::Builder::new()
             .name("ingest".into())
-            .spawn(move || ingest_loop(tailer, ingestor, updates, stop, poll))?
+            .spawn(move || ingest_loop(tailer, ingestor, hub, stop, poll))?
     };
+    tokio::spawn(api::refresh_statuses(state.hub().clone()));
 
-    let app = api::router(api::AppState::new(reader, updates), args.web_dir);
+    let app = api::router(state, args.web_dir);
     let listener =
         tokio::net::TcpListener::bind(args.listen).await.with_context(|| format!("listening on {}", args.listen))?;
     info!("serving on http://{}", args.listen);
@@ -102,23 +105,24 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-fn ingest_loop(
-    tailer: Tailer,
-    mut ingestor: Ingestor,
-    updates: broadcast::Sender<String>,
-    stop: Arc<AtomicBool>,
-    poll: Duration,
-) {
+fn ingest_loop(tailer: Tailer, mut ingestor: Ingestor, hub: api::Hub, stop: Arc<AtomicBool>, poll: Duration) {
     let mut last_prune = Instant::now() - PRUNE_EVERY;
     while !stop.load(Ordering::Relaxed) {
         match tailer.poll(&mut ingestor) {
             Ok(changed) => {
+                hub.ingest_ok();
                 for world in changed {
-                    // No receivers is fine: nobody is watching the stream.
-                    let _ = updates.send(world);
+                    match ingestor.state(&world) {
+                        Ok(state) => hub.publish(state.clone()),
+                        Err(e) => error!(world, error = %format!("{e:#}"), "reading world state failed"),
+                    }
                 }
             }
-            Err(e) => error!(error = %format!("{e:#}"), "ingest failed; retrying"),
+            Err(e) => {
+                let e = format!("{e:#}");
+                error!(error = %e, "ingest failed; retrying");
+                hub.ingest_failed(e);
+            }
         }
         if last_prune.elapsed() >= PRUNE_EVERY {
             if let Err(e) = ingestor.prune() {
