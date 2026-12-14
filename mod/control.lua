@@ -3,6 +3,9 @@ local backfill = require('scripts.backfill')
 local kinds = require('scripts.kinds')
 
 local BACKFILL_DELAY = kinds.precisions[1].span + 1
+-- Buffered records are written at most this often, bounding both the number of file writes and how long
+-- records wait.
+local FLUSH_TICKS = 10
 
 -- Cached runtime settings; nil means "re-read on next use". Reading settings is a call into the engine,
 -- and on_tick runs every tick, so it is cached here.
@@ -14,7 +17,6 @@ local function cfg()
     config = {
       enabled = g['factorio-stats-enabled'].value,
       interval = g['factorio-stats-interval'].value,
-      tasks_per_tick = g['factorio-stats-tasks-per-tick'].value,
       backfill_budget = g['factorio-stats-backfill-budget'].value,
     }
   end
@@ -56,6 +58,10 @@ local function enabled()
 end
 
 script.on_event(defines.events.on_tick, function(event)
+  -- Before the enabled check, so records from just before a pause are still written.
+  if event.tick % FLUSH_TICKS == 0 then
+    collect.flush()
+  end
   local c = cfg()
   if not enabled() then
     return
@@ -65,7 +71,9 @@ script.on_event(defines.events.on_tick, function(event)
   elseif event.tick % c.interval == 0 then
     collect.queue_cycle()
   end
-  collect.step(c.tasks_per_tick)
+  -- Spread each cycle evenly over one interval from when it was queued, so no single tick does much. A cycle
+  -- queued between boundaries (at session start) may then overlap the next boundary, which is skipped.
+  collect.step(math.ceil(collect.pending() / math.max(1, c.interval - collect.cycle_age())))
   if storage.backfill_pending then
     -- Wait one finest sample span after live collection starts, so the sample containing that moment has
     -- closed and the daemon can split it at the seam instead of losing it.
@@ -152,6 +160,8 @@ remote.add_interface('factorio-stats', {
   backfill = function()
     return backfill.start()
   end,
+  -- Write buffered records now instead of within the next few ticks.
+  flush = collect.flush,
   cycle = queue_cycle,
 })
 

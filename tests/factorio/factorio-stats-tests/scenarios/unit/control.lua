@@ -5,6 +5,8 @@ local counts = require('__factorio-stats__.scripts.counts')
 local kinds = require('__factorio-stats__.scripts.kinds')
 local output = require('__factorio-stats__.scripts.output')
 local collect = require('__factorio-stats__.scripts.collect')
+local backfill = require('__factorio-stats__.scripts.backfill')
+local json = require('__factorio-stats__.scripts.json')
 
 local test, eq = harness.test, harness.eq
 
@@ -27,8 +29,11 @@ test('diff: entries missing from current are not changes', function()
   eq(counts.diff({ normal = { a = 1 } }, {}), nil)
 end)
 
-test('entries: union of non-zero, sorted', function()
+test('entries: union of non-zero', function()
   local list = counts.entries({ normal = { b = 1, z = 0 }, rare = { a = 2 } }, { normal = { a = 1, b = 4 } })
+  table.sort(list, function(x, y)
+    return x.name .. x.quality < y.name .. y.quality
+  end)
   eq(list, {
     { name = 'a', quality = 'normal' },
     { name = 'a', quality = 'rare' },
@@ -73,29 +78,94 @@ test('kinds: every statistics getter returns flow statistics', function()
   end
 end)
 
-test('output: segment header first, then records, rolled by size', function()
+local function lines(data)
+  local list = {}
+  for line in data:gmatch('[^\n]+') do
+    list[#list + 1] = helpers.json_to_table(line)
+  end
+  return list
+end
+
+test('output: buffered until flushed, segment header first, rolled by size', function()
   local writes = {}
   local out = output.new({
     write = function(path, data)
       writes[#writes + 1] = { path = path, data = data }
     end,
-    encode = helpers.table_to_json,
+    encode = json.encode,
     world = 'w',
     session = 42,
     max_bytes = 110,
   })
   out:emit({ type = 'a', tick = 42 })
   out:emit({ type = 'b', tick = 43 })
+  eq(#writes, 0, 'nothing written before a flush')
+  out:flush()
+  eq(#writes, 1, 'one write for everything buffered')
   eq(writes[1].path, 'factorio-stats/w/000000000042-0001.jsonl')
-  eq(helpers.json_to_table(writes[1].data).type, 'segment')
-  eq(helpers.json_to_table(writes[1].data).protocol, output.PROTOCOL)
-  eq(helpers.json_to_table(writes[2].data).type, 'a')
+  local first = lines(writes[1].data)
+  eq(first[1].type, 'segment')
+  eq(first[1].protocol, output.PROTOCOL)
+  eq({ first[2].type, first[3].type }, { 'a', 'b' })
   -- Header + two records exceed 110 bytes, so the next record starts segment 2.
   out:emit({ type = 'c', tick = 44 })
-  local last = writes[#writes]
-  eq(last.path, 'factorio-stats/w/000000000042-0002.jsonl')
-  eq(helpers.json_to_table(writes[#writes - 1].data).type, 'segment')
-  eq(helpers.json_to_table(last.data).type, 'c')
+  out:flush()
+  eq(#writes, 2)
+  eq(writes[2].path, 'factorio-stats/w/000000000042-0002.jsonl')
+  local second = lines(writes[2].data)
+  eq({ second[1].type, second[2].type }, { 'segment', 'c' })
+  out:flush()
+  eq(#writes, 2, 'flushing an empty buffer writes nothing')
+end)
+
+test('json: round-trips through the game parser', function()
+  local cases = {
+    { type = 'flow', tick = 7, full = false, input = { normal = { ['iron-plate'] = 5, water = 0.5 } }, output = {} },
+    { list = { 1, -3, 0.1, 1 / 3, 2 ^ 53, 1e20 }, nested = { { a = true }, { b = false } } },
+    { s = 'quote " backslash \\ newline \n tab \t control \1 utf-8 é' },
+  }
+  for _, case in ipairs(cases) do
+    eq(helpers.json_to_table(json.encode(case)), case)
+  end
+end)
+
+test('json: empty tables are objects, like table_to_json', function()
+  eq(json.encode({}), helpers.table_to_json({}))
+  eq(json.encode({ a = {} }), '{"a":{}}')
+end)
+
+test('backfill: reads input then output within the budget, resuming across calls', function()
+  local calls = {}
+  local function get(category, i)
+    calls[#calls + 1] = category .. i
+    return category == 'input' and i or 10 * i
+  end
+  local read, used, done = backfill.read_entry(nil, 720, 3, 4, get)
+  eq({ used, done }, { 4, false })
+  read, used, done = backfill.read_entry(read, 720, 3, 4, get)
+  eq({ used, done }, { 2, true })
+  eq(read.input, { 1, 2, 3 })
+  eq(read.output, { 10, 20, 30 })
+  eq(calls, { 'input1', 'input2', 'input3', 'output1', 'output2', 'output3' })
+end)
+
+test('backfill: a sample closing part way restarts the prototype', function()
+  local read = backfill.read_entry(nil, 720, 3, 4, function()
+    return 1
+  end)
+  local used, done
+  read, used, done = backfill.read_entry(read, 1440, 3, 100, function()
+    return 2
+  end)
+  eq({ used, done, read.anchor }, { 6, true, 1440 })
+  eq(read.input, { 2, 2, 2 })
+  eq(read.output, { 2, 2, 2 })
+end)
+
+test('backfill: anchor is the last closed sample boundary', function()
+  eq(backfill.anchor(7200, 720), 6480)
+  eq(backfill.anchor(7201, 720), 7200)
+  eq(backfill.anchor(0, 720), 0)
 end)
 
 test('collect: a cycle drains to exactly zero pending tasks', function()

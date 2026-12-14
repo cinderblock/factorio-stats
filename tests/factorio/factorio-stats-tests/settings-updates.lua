@@ -7,4 +7,3 @@ local function default(type, name, value)
 end
 
 default('int-setting', 'factorio-stats-interval', 1800)
-default('int-setting', 'factorio-stats-tasks-per-tick', 10)

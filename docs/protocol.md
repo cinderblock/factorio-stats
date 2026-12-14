@@ -45,7 +45,12 @@ counters from `LuaFlowStatistics::input_quality_counts` / `output_quality_counts
 The first `flow` per (surface, kind) in a session has `full: true` and contains every counter, possibly
 none. After that, `full: false` records contain only counters that changed since the previous record of the
 same stream, and a stream with no changes writes nothing. Each stream is checked once per interval, so a
-change in a record happened within the last `interval` ticks.
+change in a record happened within the last `interval` ticks. (The first cycle of a session starts between
+interval boundaries and may run past the next one, which is then skipped; that one gap is up to two
+intervals.)
+
+The mod buffers records and appends them to the segment file at most every 10 ticks, so a reader may see
+several ticks' records arrive at once. Records within a file are always in tick order.
 
 Daemon rules:
 

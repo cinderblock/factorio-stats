@@ -16,8 +16,8 @@ It has three parts:
 v1 polled the server over RCON every few seconds. Every RCON command is processed as part of a game tick,
 even while the game is paused, and frequent polling visibly lagged the game. v2 turns this around:
 
-- The mod is the only thing that talks to the game. Every game minute it reads the statistics and writes
-  only the counters that changed, spreading the work over several ticks.
+- The mod is the only thing that talks to the game. Every game second it reads the statistics and writes
+  only the counters that changed, spreading the work evenly over the ticks of that second.
 - While the server is paused (for example `auto_pause` with nobody online) no ticks run, so the mod does
   nothing and adds no load. Nothing is lost: counters are cumulative.
 - The daemon only reads files. It needs no RCON password and never sends anything to the game.
@@ -35,15 +35,29 @@ so it can be added to and removed from existing saves safely.
 
 Runtime settings (map settings, changeable in game by admins):
 
-| Setting                     | Default | Meaning                                                                    |
-| --------------------------- | ------- | -------------------------------------------------------------------------- |
-| Enable stats export         | on      |                                                                            |
-| Collection interval (ticks) | 3600    | One game minute. Only changed counters are written.                        |
-| Collection tasks per tick   | 1       | Each cycle is one task per surface and statistic, run this many per tick.  |
-| Backfill reads per tick     | 600     | History samples read per tick while backfilling (600 = one item per tick). |
+| Setting                     | Default | Meaning                                                                      |
+| --------------------------- | ------- | ---------------------------------------------------------------------------- |
+| Enable stats export         | on      |                                                                              |
+| Collection interval (ticks) | 60      | One game second. Work is spread over the interval; only changes are written. |
+| Backfill reads per tick     | 100     | History samples read per tick while backfilling (about 0.5 ms).              |
 
 Admin console command: `/factorio-stats status`, `/factorio-stats backfill` (re-export history) and
 `/factorio-stats cycle` (collect now).
+
+#### What it costs the game
+
+Measured with Factorio's own `--benchmark` on synthetic Space Age loads (25 surfaces with every item at every
+quality and every fluid, about 38,500 counters; see `ups_cost` in `daemon/tests/factorio.rs`). Extra script
+time per tick compared with the mod disabled, mean (99th percentile):
+
+| Load                                       | 1 s interval (default) | 1 min interval | Backfill running |
+| ------------------------------------------ | ---------------------- | -------------- | ---------------- |
+| Large: one counter in ten changing every s | 1.0 ms (4 ms)          | 0.06 ms        | +0.4 ms          |
+| Extreme: every counter changing every s    | 3.7 ms (14 ms)         | 0.10 ms        | +0.6 ms          |
+
+Measured on one desktop machine; a tick at 60 UPS has 16.7 ms. The cost grows with the number of non-zero
+counters (all are read each cycle) and with how many change (only those are written). Both loads are busier
+than most real bases. On a megabase that is short on UPS, raise the interval (300 = every 5 seconds).
 
 Output goes to `script-output/factorio-stats/` in the server's
 [user data directory](https://wiki.factorio.com/User_data_directory). Only the server writes it, never
@@ -98,6 +112,9 @@ location /api/stream {
   atomically together with its read position, so a crash never applies a record twice.
 - **Caching.** Finished history is served with `Cache-Control: immutable` under a data version that changes
   only on rollbacks or a new backfill, so browsers fetch history once and then only the live edge.
+- **Live resolution.** The last ten minutes are also kept at one-second resolution, in memory, for the
+  live charts and the 5-second and 1-minute production windows. After a daemon restart that view refills
+  as the game runs; minute and coarser history is in the database.
 - **Many viewers.** Each world update is serialized once and the same bytes go to every open dashboard.
   The live-edge queries every dashboard makes after an update run once and are shared until the next one.
 

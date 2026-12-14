@@ -1,0 +1,9 @@
+{
+  "name": "factorio-stats-bench",
+  "version": "0.0.1",
+  "title": "Factorio Stats Exporter benchmark load",
+  "author": "cinderblock",
+  "description": "Synthetic statistics load for measuring factorio-stats' UPS cost. Used by the daemon's ups_cost test.",
+  "factorio_version": "2.1",
+  "dependencies": ["base >= 2.1", "space-age", "factorio-stats"]
+}

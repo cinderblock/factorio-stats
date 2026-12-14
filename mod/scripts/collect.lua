@@ -1,5 +1,5 @@
--- Periodic collection. Each cycle is split into small tasks that run a few per tick, so no single tick does
--- all the work. Flow statistics are diffed against what this session already wrote and only changed
+-- Periodic collection. Each cycle is split into small tasks (one per surface and statistic) that control.lua
+-- spreads evenly over the interval, so no single tick does all the work. Flow statistics are diffed against what this session already wrote and only changed
 -- counters are emitted.
 --
 -- All state here is process-local on purpose (see output.lua). On every load the first records of a session
@@ -7,6 +7,7 @@
 
 local counts = require('scripts.counts')
 local kinds = require('scripts.kinds')
+local json = require('scripts.json')
 local output = require('scripts.output')
 
 local collect = {}
@@ -20,6 +21,7 @@ function collect.reset()
     queue = {},
     head = 1,
     tail = 0,
+    queued_at = 0,
     last_flow = {},
     surfaces_sig = nil,
     research_sig = nil,
@@ -36,9 +38,21 @@ function collect.started()
   return state.out ~= nil
 end
 
+--- Write out buffered records.
+function collect.flush()
+  if state.out then
+    state.out:flush()
+  end
+end
+
 --- Pending task count, for status reporting.
 function collect.pending()
   return state.tail - state.head + 1
+end
+
+--- Ticks since the current cycle was queued.
+function collect.cycle_age()
+  return game.tick - state.queued_at
 end
 
 local function force()
@@ -210,7 +224,7 @@ function collect.queue_cycle()
   if collect.pending() > 0 then
     return false
   end
-  state.queue, state.head, state.tail = {}, 1, 0
+  state.queue, state.head, state.tail, state.queued_at = {}, 1, 0, game.tick
   push(heartbeat)
   push(check_surfaces)
   push(evolution)
@@ -244,7 +258,7 @@ function collect.start_session(opts)
   opts = opts or collect.session_opts()
   state.out = output.new({
     write = write,
-    encode = helpers.table_to_json,
+    encode = json.encode,
     world = opts.world,
     session = game.tick,
   })
@@ -271,7 +285,7 @@ end
 
 --- Overridden by control.lua so lazily started sessions get the same options.
 function collect.session_opts()
-  return { world = storage.world_id, interval = 3600 }
+  return { world = storage.world_id, interval = 60 }
 end
 
 return collect

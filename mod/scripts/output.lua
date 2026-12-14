@@ -2,7 +2,10 @@
 --
 -- Files go to script-output/factorio-stats/<world>/<session tick>-<index>.jsonl. A new segment starts on every
 -- game load (a "session") and whenever the current one reaches max_bytes, so the daemon can delete files it
--- has finished reading. Segment state is deliberately not kept in `storage`: it describes this process's
+-- has finished reading.
+--
+-- Records are buffered and written by flush(): every helpers.write_file call opens and closes the file, which
+-- costs far more than the bytes written, so the caller flushes once every few ticks. Segment state is deliberately not kept in `storage`: it describes this process's
 -- files, not the game, and must restart after every load.
 
 local output = {}
@@ -22,10 +25,12 @@ function output.new(opts)
     index = 0,
     path = nil,
     bytes = 0,
+    buffer = {},
   }, output)
 end
 
 function output:open_segment()
+  self:flush()
   self.index = self.index + 1
   self.path = string.format('%s/%s/%012d-%04d.jsonl', output.ROOT, self.world, self.session, self.index)
   self.bytes = 0
@@ -41,8 +46,16 @@ end
 
 function output:append(record)
   local line = self.encode(record) .. '\n'
-  self.write(self.path, line)
+  self.buffer[#self.buffer + 1] = line
   self.bytes = self.bytes + #line
+end
+
+--- Write everything buffered so far.
+function output:flush()
+  if self.buffer[1] then
+    self.write(self.path, table.concat(self.buffer))
+    self.buffer = {}
+  end
 end
 
 --- Write one record. `record.type` and `record.tick` must be set.

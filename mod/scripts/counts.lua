@@ -28,7 +28,8 @@ function counts.diff(prev, cur)
   return out
 end
 
---- Every { name, quality } pair with a non-zero count in either table, sorted for a stable order.
+--- Every { name, quality } pair with a non-zero count in either table. Not sorted: sorting thousands of
+--- entries is a visible spike, and callers keep the list in `storage`, so its order is stable anyway.
 --- @param input table
 --- @param output table
 --- @return { name: string, quality: string }[]
@@ -45,12 +46,6 @@ function counts.entries(input, output)
       end
     end
   end
-  table.sort(list, function(a, b)
-    if a.name ~= b.name then
-      return a.name < b.name
-    end
-    return a.quality < b.quality
-  end)
   return list
 end
 

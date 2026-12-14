@@ -42,6 +42,7 @@ script.on_event(defines.events.on_tick, function(event)
   if tick > FINISH_AFTER then
     local status = remote.call('factorio-stats', 'status')
     if status.pending == 0 and not status.backfill then
+      remote.call('factorio-stats', 'flush')
       helpers.write_file(
         'factorio-stats-e2e/expected.json',
         helpers.table_to_json({
