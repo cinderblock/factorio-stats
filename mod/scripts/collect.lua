@@ -29,10 +29,22 @@ function collect.reset()
 end
 collect.reset()
 
-local function write(path, data)
-  -- In multiplayer only the server writes (player index 0). In single player the local game is the "server".
-  helpers.write_file(path, data, true, game.is_multiplayer() and 0 or nil)
-end
+-- Where records go. 'file': script-output/factorio-stats, the default. 'stdout': printed, each line prefixed
+-- with STDOUT_PREFIX and the world id, for a daemon that runs the server and reads its output. Process-local
+-- on purpose: the daemon asks for stdout every time it starts the server, and nothing else ever sees it.
+local sink = 'file'
+collect.STDOUT_PREFIX = 'factorio-stats '
+
+local writers = {
+  file = function(path, data)
+    -- In multiplayer only the server writes (player index 0). In single player the local game is the "server".
+    helpers.write_file(path, data, true, game.is_multiplayer() and 0 or nil)
+  end,
+  stdout = function(_, data)
+    -- One print for everything buffered; drop the final newline print adds back.
+    print(data:sub(1, -2))
+  end,
+}
 
 function collect.started()
   return state.out ~= nil
@@ -43,6 +55,27 @@ function collect.flush()
   if state.out then
     state.out:flush()
   end
+end
+
+--- Switch where records go ('file' or 'stdout'). Records not yet written are dropped and a new session (full
+--- snapshots, which restate every counter) starts on the new sink, so a reader of only the new sink gets a
+--- complete stream and nothing is split between the two.
+--- @param name string
+--- @return boolean switched
+function collect.set_sink(name)
+  if not writers[name] then
+    error('unknown sink ' .. tostring(name))
+  end
+  if name == sink then
+    return false
+  end
+  sink = name
+  collect.reset()
+  return true
+end
+
+function collect.sink()
+  return sink
 end
 
 --- Pending task count, for status reporting.
@@ -257,7 +290,8 @@ end
 function collect.start_session(opts)
   opts = opts or collect.session_opts()
   state.out = output.new({
-    write = write,
+    write = writers[sink],
+    prefix = sink == 'stdout' and (collect.STDOUT_PREFIX .. opts.world .. ' ') or nil,
     encode = json.encode,
     world = opts.world,
     session = game.tick,

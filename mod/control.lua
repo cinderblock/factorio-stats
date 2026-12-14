@@ -6,6 +6,11 @@ local BACKFILL_DELAY = kinds.precisions[1].span + 1
 -- Buffered records are written at most this often, bounding both the number of file writes and how long
 -- records wait.
 local FLUSH_TICKS = 10
+-- Nothing is written for this long after each load, so a daemon that runs the server can switch output to
+-- stdout (over RCON, as soon as the server is up) before anything reaches a file.
+local STARTUP_HOLD_TICKS = 60
+-- First tick this process ran. Process-local, like the output state.
+local first_tick
 
 -- Cached runtime settings; nil means "re-read on next use". Reading settings is a call into the engine,
 -- and on_tick runs every tick, so it is cached here.
@@ -58,8 +63,9 @@ local function enabled()
 end
 
 script.on_event(defines.events.on_tick, function(event)
+  first_tick = first_tick or event.tick
   -- Before the enabled check, so records from just before a pause are still written.
-  if event.tick % FLUSH_TICKS == 0 then
+  if event.tick % FLUSH_TICKS == 0 and event.tick - first_tick >= STARTUP_HOLD_TICKS then
     collect.flush()
   end
   local c = cfg()
@@ -137,6 +143,7 @@ local function status()
     interval = cfg().interval,
     pending = collect.pending(),
     backfill = backfill.running(),
+    sink = collect.sink(),
   }
 end
 
@@ -195,6 +202,10 @@ commands.add_command('factorio-stats', { 'factorio-stats.command-help' }, functi
   elseif sub == 'cycle' then
     queue_cycle()
     reply({ 'factorio-stats.cycle-queued' })
+  elseif sub == 'stdout' or sub == 'file' then
+    -- Sent by a daemon that runs this server and reads its standard output.
+    collect.set_sink(sub)
+    reply({ 'factorio-stats.sink', sub })
   else
     reply({ 'factorio-stats.unknown-subcommand', sub })
   end

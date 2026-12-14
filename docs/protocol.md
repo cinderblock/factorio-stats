@@ -1,10 +1,24 @@
 # Mod → daemon protocol (version 1)
 
-The mod writes JSON lines with `helpers.write_file` (append mode, server only) to:
+The mod writes JSON lines to one of two sinks, chosen per process with `/factorio-stats file` (the default)
+or `/factorio-stats stdout`.
+
+**file**: `helpers.write_file` (append mode, server only) to:
 
 ```
 script-output/factorio-stats/<world>/<session tick, 12 digits>-<index, 4 digits>.jsonl
 ```
+
+**stdout**: `print`, one record per line, each prefixed so it can be told apart from the game's own log:
+
+```
+factorio-stats <world> <json>
+```
+
+Switching sinks drops records not yet written and starts a new session (full snapshots) on the new sink, so
+a reader of one sink alone gets a complete stream. Nothing is written for the first 60 ticks after each load,
+so a daemon that starts the server and switches it to stdout right away finds nothing in files.
+`segment` records still mark the same 4 MiB boundaries on stdout; a reader can ignore them.
 
 - **world**: `<map seed in hex>-<tick the mod was added>`, fixed for the life of a save (stored in `storage`).
 - **session**: the game tick at which this process loaded the game. Every load starts a new session.

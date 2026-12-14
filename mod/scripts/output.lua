@@ -1,12 +1,14 @@
--- Append-only JSON-lines output, split into segment files.
+-- Append-only JSON-lines output, split into segments.
 --
--- Files go to script-output/factorio-stats/<world>/<session tick>-<index>.jsonl. A new segment starts on every
--- game load (a "session") and whenever the current one reaches max_bytes, so the daemon can delete files it
--- has finished reading.
+-- Segments are named script-output/factorio-stats/<world>/<session tick>-<index>.jsonl; the `write` function
+-- decides whether that is a real file or ignored (stdout). A new segment starts on every game load (a
+-- "session") and whenever the current one reaches max_bytes, so the daemon can delete files it has finished
+-- reading.
 --
 -- Records are buffered and written by flush(): every helpers.write_file call opens and closes the file, which
--- costs far more than the bytes written, so the caller flushes once every few ticks. Segment state is deliberately not kept in `storage`: it describes this process's
--- files, not the game, and must restart after every load.
+-- costs far more than the bytes written, so the caller flushes once every few ticks. Segment state is
+-- deliberately not kept in `storage`: it describes this process's output, not the game, and must restart
+-- after every load.
 
 local output = {}
 output.__index = output
@@ -14,10 +16,12 @@ output.__index = output
 output.ROOT = 'factorio-stats'
 output.PROTOCOL = 1
 
---- @param opts { write: fun(path: string, data: string), encode: fun(t: table): string, world: string, session: integer, max_bytes?: integer }
+--- `prefix` goes before every line; used when lines share stdout with the game's own output.
+--- @param opts { write: fun(path: string, data: string), encode: fun(t: table): string, world: string, session: integer, max_bytes?: integer, prefix?: string }
 function output.new(opts)
   return setmetatable({
     write = opts.write,
+    prefix = opts.prefix or '',
     encode = opts.encode,
     world = opts.world,
     session = opts.session,
@@ -45,7 +49,7 @@ function output:open_segment()
 end
 
 function output:append(record)
-  local line = self.encode(record) .. '\n'
+  local line = self.prefix .. self.encode(record) .. '\n'
   self.buffer[#self.buffer + 1] = line
   self.bytes = self.bytes + #line
 end
