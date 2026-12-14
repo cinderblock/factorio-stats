@@ -3,7 +3,7 @@
   "version": "0.0.1",
   "title": "Factorio Stats Exporter tests",
   "author": "cinderblock",
-  "description": "Test scenarios for factorio-stats. Run with --test-scenario factorio-stats-tests/<name>.",
+  "description": "Test scenarios for factorio-stats and factorio-control. Run with --test-scenario factorio-stats-tests/<name>.",
   "factorio_version": "2.1",
-  "dependencies": ["base >= 2.1", "factorio-stats"]
+  "dependencies": ["base >= 2.1", "factorio-stats", "factorio-control"]
 }

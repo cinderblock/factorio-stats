@@ -257,6 +257,26 @@ TimeoutError('timed out')`.
   CRLF working copies: `Code style issues found in 24 files`). Fixed with `endOfLine: auto` and
   `.gitattributes` `* text=auto` in its own commit.
 
+- **Layout**: the new mod lives in `control-mod/` (mirrors `mod/`); its tests are scenarios in the existing test
+  mod `tests/factorio/factorio-stats-tests` (`control-unit`, `server`), which now depends on `factorio-control`.
+- **Scenario `on_tick` runs before the mod's** in the same tick: the `control-unit` queue check had to wait one
+  more tick (`TEST FAIL requests: queue drains in later ticks (5 left)` with a three-tick wait).
+- **Heavy mode doesn't catch mod desyncs.** `/toggle-heavy-mode` over RCON works on a server (`Heavy mode - tick
+4 finished` …), but a command that writes a Lua local into `storage` kept counting (`counter=1`, `2`, `3`) and
+  nothing was reported. Not usable as the desync test.
+- **A real client runs on a hidden Windows desktop** (`CreateDesktopW` + `STARTUPINFO.lpDesktop`,
+  `--mp-connect 127.0.0.1:<port> --disable-audio`, own write-data dir with `player-data.json`
+  `service-username`): `[JOIN] client1 joined the game` after about 9 s, nothing on screen.
+- **CRC checks cover map state, not `storage`.** Diverging only `storage.counter` between server and client went
+  undetected even after `game.force_crc()`. Placing an entity at a position from the diverged local was caught:
+  client log `Multiplayer desynchronisation: crc test (normal) failed for crcTick(1162) serverCRC(831265444)
+localCRC(3714638538)`, server log `received playerDesynced peer (1)`. So the desync test must write a digest of
+  the mod's storage into the map before forcing a CRC check.
+- **Positive control must diverge before the client joins**: a Lua local changed only after the join is changed
+  identically on both peers and doesn't desync.
+- **`game.force_crc()` via `/c` over RCON returns an empty reply** (and disables achievements); use a scenario
+  command that calls it instead.
+
 ## Progress
 
 - [x] Read README, protocol, mod, daemon, tests
@@ -264,7 +284,11 @@ TimeoutError('timed out')`.
 - [x] Design written
 - [x] Design approved
 - [x] Step 2: RCON client + `GameLink` seam + real-server test
-- [ ] Steps 3–8
+- [x] Step 3a: mod skeleton in `control-mod/` (envelope, dedup, roles + in-game gates, params, manifest discovery,
+      built-ins ping/chat/say/raise/link_offer/unlink, `/fctl` player and admin subcommands, output records,
+      heartbeat). 20 in-game tests (`control-unit`) + `control_over_rcon` on a real server.
+- [ ] Step 3b: two-peer desync test (server + client on a hidden desktop)
+- [ ] Steps 4–8
 
 ## Open questions
 

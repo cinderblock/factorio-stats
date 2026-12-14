@@ -1,0 +1,10 @@
+{
+  "name": "factorio-control",
+  "version": "0.1.0",
+  "title": "Factorio Control",
+  "author": "cinderblock",
+  "homepage": "https://github.com/cinderblock/factorio-stats",
+  "description": "Lets authorized web services act in the game: chat, custom events, circuit signals and actions that other mods register. Requests arrive over RCON from the factorio-stats daemon; results go to script-output.",
+  "factorio_version": "2.1",
+  "dependencies": ["base >= 2.1"]
+}

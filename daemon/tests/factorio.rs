@@ -61,11 +61,13 @@ impl Sandbox {
         let root = dir.path().to_path_buf();
         let mods = root.join("mods");
         copy_dir(&repo().join("mod"), &mods.join("factorio-stats"));
+        copy_dir(&repo().join("control-mod"), &mods.join("factorio-control"));
         copy_dir(&repo().join("tests/factorio/factorio-stats-tests"), &mods.join("factorio-stats-tests"));
         let enabled = |name: &str, on: bool| format!(r#"{{"name":"{name}","enabled":{on}}}"#);
         let list = [
             enabled("base", true),
             enabled("factorio-stats", true),
+            enabled("factorio-control", true),
             enabled("factorio-stats-tests", true),
             enabled("quality", true),
             enabled("recycler", true),
@@ -202,9 +204,19 @@ impl Drop for Server {
 
 #[test]
 fn lua_unit_tests() {
+    run_lua_tests("unit");
+}
+
+#[test]
+fn control_lua_unit_tests() {
+    run_lua_tests("control-unit");
+}
+
+/// Run a scenario that uses `lib/harness.lua` and fail on any failed Lua test.
+fn run_lua_tests(scenario: &str) {
     let Some(bin) = factorio() else { return };
     let sandbox = Sandbox::new(bin);
-    let stdout = sandbox.run_scenario("unit");
+    let stdout = sandbox.run_scenario(scenario);
     let results: Vec<&str> = stdout.lines().filter_map(|l| l.split_once("TEST ").map(|(_, r)| r)).collect();
     for r in &results {
         println!("{r}");
@@ -345,4 +357,68 @@ async fn rcon_link_to_a_real_server() {
 
     server.stop();
     assert!(matches!(link.send("/test-echo gone").await, Err(LinkError::Unavailable(_))));
+}
+
+/// Every record the control mod has written so far, in file order.
+fn control_records(script_output: &Path) -> Vec<Value> {
+    let mut records = Vec::new();
+    let Ok(worlds) = fs::read_dir(script_output.join("factorio-control")) else { return records };
+    for world in worlds {
+        let mut files: Vec<PathBuf> = fs::read_dir(world.unwrap().path()).unwrap().map(|f| f.unwrap().path()).collect();
+        files.sort();
+        for file in files {
+            let text = fs::read_to_string(file).unwrap();
+            records.extend(text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()));
+        }
+    }
+    records
+}
+
+/// Request batches over RCON to the control mod on a real server: synchronous acks, deduplication, and the
+/// durable records in the output files.
+#[tokio::test]
+async fn control_over_rcon() {
+    let Some(bin) = factorio() else { return };
+    let sandbox = Sandbox::new(bin);
+    let server = sandbox.start_server("server");
+    let link = server.link();
+
+    let batch = serde_json::json!({ "v": 1, "batch": [
+        { "id": "t1", "action": "fctl.ping", "actor": { "principal": "test", "role": "observe" } },
+        { "id": "t2", "action": "fctl.chat", "args": { "text": "The Factory Must Grow!" },
+          "actor": { "principal": "test", "role": "interact" } },
+        { "id": "t3", "action": "fctl.chat", "args": {}, "actor": { "principal": "test", "role": "interact" } },
+    ]});
+    let command = format!("/fctl {batch}");
+    let reply: Value = serde_json::from_str(&link.send(&command).await.unwrap()).unwrap();
+    let acks = reply["acks"].as_array().unwrap();
+    assert_eq!(acks[0]["status"], "done", "{reply}");
+    assert!(acks[0]["result"]["tick"].is_u64(), "{reply}");
+    assert_eq!(acks[1]["status"], "done", "{reply}");
+    assert_eq!(acks[2]["status"], "rejected", "{reply}");
+    assert_eq!(acks[2]["code"], "invalid_args", "{reply}");
+
+    let again: Value = serde_json::from_str(&link.send(&command).await.unwrap()).unwrap();
+    assert!(again["acks"].as_array().unwrap().iter().all(|a| a["status"] == "duplicate"), "{again}");
+
+    // The same outcomes, durably, plus what the daemon needs to know about the game.
+    let start = Instant::now();
+    loop {
+        let records = control_records(&sandbox.script_output());
+        let has = |t: &str| records.iter().any(|r| r["type"] == t);
+        let result = |id: &str| records.iter().find(|r| r["type"] == "result" && r["id"] == id).cloned();
+        if has("heartbeat") && result("t3").is_some() {
+            assert_eq!(records[0]["type"], "segment");
+            assert!(has("session") && has("registry") && has("links") && has("lockdown"));
+            let registry = records.iter().find(|r| r["type"] == "registry").unwrap();
+            assert_eq!(registry["actions"]["fctl.chat"]["role"], "interact");
+            assert_eq!(result("t1").unwrap()["ok"], true);
+            assert_eq!(result("t2").unwrap()["principal"], "test");
+            assert_eq!(result("t3").unwrap()["error"]["code"], "invalid_args");
+            assert_eq!(records.iter().filter(|r| r["type"] == "result").count(), 3, "duplicates write nothing");
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "missing records: {records:#?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
