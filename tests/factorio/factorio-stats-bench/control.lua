@@ -79,6 +79,8 @@ end)
 
 script.on_event(defines.events.on_tick, function(event)
   if not flows then
+    -- Process-local, like the sink itself, so it is set again after every load.
+    remote.call('factorio-stats', 'sink', config.sink or 'file')
     build_flows()
     log('factorio-stats-bench: ' .. #flows .. ' changing flows on ' .. #game.surfaces .. ' surfaces')
   end

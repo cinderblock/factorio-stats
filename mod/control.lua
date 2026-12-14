@@ -3,9 +3,6 @@ local backfill = require('scripts.backfill')
 local kinds = require('scripts.kinds')
 
 local BACKFILL_DELAY = kinds.precisions[1].span + 1
--- Buffered records are written at most this often, bounding both the number of file writes and how long
--- records wait.
-local FLUSH_TICKS = 10
 -- Nothing is written for this long after each load, so a daemon that runs the server can switch output to
 -- stdout (over RCON, as soon as the server is up) before anything reaches a file.
 local STARTUP_HOLD_TICKS = 60
@@ -65,7 +62,7 @@ end
 script.on_event(defines.events.on_tick, function(event)
   first_tick = first_tick or event.tick
   -- Before the enabled check, so records from just before a pause are still written.
-  if event.tick % FLUSH_TICKS == 0 and event.tick - first_tick >= STARTUP_HOLD_TICKS then
+  if event.tick % collect.flush_ticks() == 0 and event.tick - first_tick >= STARTUP_HOLD_TICKS then
     collect.flush()
   end
   local c = cfg()
@@ -169,6 +166,8 @@ remote.add_interface('factorio-stats', {
   end,
   -- Write buffered records now instead of within the next few ticks.
   flush = collect.flush,
+  -- Where records go, 'file' or 'stdout'; the same as the stdout and file subcommands.
+  sink = collect.set_sink,
   cycle = queue_cycle,
 })
 

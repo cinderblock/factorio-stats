@@ -1,6 +1,6 @@
 //! Records written by the factorio-stats mod, one JSON object per line. See `docs/protocol.md`.
 //!
-//! The mod encodes with `helpers.table_to_json`, which writes an empty Lua table as `{}` even where an array
+//! The mod's JSON encoder, like `helpers.table_to_json`, writes an empty Lua table as `{}` even where an array
 //! is meant, so every list field accepts an empty object as well.
 
 use std::collections::BTreeMap;

@@ -34,7 +34,7 @@ A web dashboard that rivals the in-game production statistics of any server, fed
 - Backfill at 600 reads in one tick cost +3.2 ms/tick. Now reads are split across ticks (a prototype is re-read if a sample closes part way) and samples older than the map are skipped; default budget 100 reads: +0.4–0.6 ms.
 - Sorting a few thousand backfill entries in Lua is a visible spike; dropped (order is stable in `storage` anyway).
 - A one-off 1.26 s script spike in one benchmark run did not reproduce with profiling; likely antivirus or disk.
-- Per-surface item reads are the remaining p99 spike at 1 s (about 4 ms for 1,500 counters on one surface): `input_quality_counts` is one engine call per surface and kind.
+- The p99 spike at 1 s was every 10th tick: the buffered `helpers.write_file`, about 4 ms per call however small (large load, Windows). Not the per-surface reads: splitting reads into per-direction tasks (tried, reverted) changed nothing, because pacing already spreads tasks evenly, so finer tasks don't lower per-tick work. Printing to stdout instead: large 1 s p99 5.1 → 1.9 ms, mean 1.0 → 0.62 ms.
 - On Windows, Factorio closes stdin when it is a pipe: console commands written to it fail with `EINVAL`. So the supervisor sends its two commands over RCON (localhost, free port, random password per launch) and gives the server a null stdin.
 - RCON accepts connections only once the server is in game (after the map loads), so the supervisor retries connecting (startup timeout 10 min). `/quit` over RCON saves the map ("Saving map as") and exits 0.
 - `print()` from the mod reaches a piped stdout promptly; the mod prints once per flush (every 10 ticks).
@@ -42,7 +42,7 @@ A web dashboard that rivals the in-game production statistics of any server, fed
 
 ## Progress
 
-- [x] Mod, daemon, web, docs, CI committed (`eb5728e`..`62ee005`), not pushed.
+- [x] Mod, daemon, web, docs, CI committed (`eb5728e`..`62ee005`); pushed through `f9b5880` (user approved 2026-12-14), CI green.
 - [x] 4. Many viewers (`6690e8b`): hub serializes each world update once; live-edge series/rates computed once per world revision; read pool; `/health`. Default ports 34190 (daemon) / 34191 (vite) (`e51344a`).
 - [x] 2. Measured (`ups_cost`, README table). Mod: cycles paced over the interval (`tasks-per-tick` removed), buffered writes, Lua JSON encoder, split backfill reads, default interval 1 s.
 - [x] 3. Fine tier: daemon `fine.rs` (1 s buckets, 10 min, in memory, rollback-aware); `res=1s` series and `5s`/`1m` rate windows; dashboard 10m range and 5s/1m windows.
@@ -51,5 +51,5 @@ A web dashboard that rivals the in-game production statistics of any server, fed
 ## Open questions
 
 1. ~~**Transport.**~~ Done: the daemon supervises the server and reads `print()` output; commands go over localhost RCON because Windows closes piped stdin.
-2. **Per-surface read spike.** Splitting a surface's item stats into input and output tasks would halve the p99, but needs the protocol to track streams per direction. Recommend: leave until someone hits it.
-3. **Native `<select>`s** for world and surface in the dashboard conflict with the UI preference (segmented controls / chips). Recommend: replace when next touching the dashboard UI.
+2. ~~**p99 spike.**~~ User: fix now. It was the file write, not the reads (see findings). Files are now written once a second; stdout (supervised mode) every 10 ticks and far cheaper.
+3. ~~**Native `<select>`s.**~~ User: do it now. React Aria `Choice`: chips up to 5 options, a `Select` beyond; `Segmented` on `ToggleButtonGroup`. `title=` tooltips removed too.

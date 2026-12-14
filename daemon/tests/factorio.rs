@@ -255,8 +255,9 @@ fn mean_and_p99(mut v: Vec<f64>) -> (f64, f64) {
 /// What the exporter costs the game, measured with the game's own benchmark mode under synthetic loads
 /// (tests/factorio/factorio-stats-bench): every item at every quality and every fluid on 25 surfaces, about
 /// 38,500 counters, all changing every second ("extreme", far beyond a real base) or one in ten ("large").
-/// Prints per-tick script time with the exporter off, at a one-minute interval, and at one second, before and
-/// during a backfill. A measurement, not a check:
+/// Prints per-tick script time with the exporter off, at a one-minute interval, and at one second (writing
+/// files, or printing to stdout as when the daemon runs the server), before and during a backfill. A
+/// measurement, not a check:
 ///
 /// `FACTORIO_BIN=... cargo test --release --test factorio ups_cost -- --ignored --nocapture`
 #[test]
@@ -267,12 +268,17 @@ fn ups_cost() {
     let (collecting, backfilling) = (100..720, 1200..4800);
     println!("load, exporter | collecting: script ms (p99), whole ms | backfilling: script ms (p99), whole ms");
     let loads = [("extreme", 1), ("large", 10)];
-    let exporters = [("off", false, 3600), ("1 min", true, 3600), ("1 s", true, 60)];
-    for ((load, sparse), (exporter, enabled, interval)) in loads.iter().flat_map(|l| exporters.map(|e| (*l, e))) {
+    let exporters = [
+        ("off", false, 3600, "file"),
+        ("1 min", true, 3600, "file"),
+        ("1 s", true, 60, "file"),
+        ("1 s, stdout", true, 60, "stdout"),
+    ];
+    for ((load, sparse), (exporter, enabled, interval, sink)) in loads.iter().flat_map(|l| exporters.map(|e| (*l, e))) {
         let sandbox = Sandbox::with(bin.clone(), "factorio-stats-bench", true);
         fs::write(
             sandbox.root.join("mods/factorio-stats-bench/config.lua"),
-            format!("return {{ enabled = {enabled}, interval = {interval}, sparse = {sparse} }}\n"),
+            format!("return {{ enabled = {enabled}, interval = {interval}, sparse = {sparse}, sink = '{sink}' }}\n"),
         )
         .unwrap();
         let save = slash(&sandbox.root.join("bench.zip"));

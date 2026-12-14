@@ -50,14 +50,16 @@ go; the daemon chooses this itself when it runs the server).
 
 Measured with Factorio's own `--benchmark` on synthetic Space Age loads (25 surfaces with every item at every
 quality and every fluid, about 38,500 counters; see `ups_cost` in `daemon/tests/factorio.rs`). Extra script
-time per tick compared with the mod disabled, mean (99th percentile):
+time per tick compared with the mod disabled, mean (99th percentile of script time):
 
-| Load                                       | 1 s interval (default) | 1 min interval | Backfill running |
-| ------------------------------------------ | ---------------------- | -------------- | ---------------- |
-| Large: one counter in ten changing every s | 1.0 ms (4 ms)          | 0.06 ms        | +0.4 ms          |
-| Extreme: every counter changing every s    | 3.7 ms (14 ms)         | 0.10 ms        | +0.6 ms          |
+| Load                                       | 1 s, daemon runs server | 1 s, files    | 1 min, files | Backfill running |
+| ------------------------------------------ | ----------------------- | ------------- | ------------ | ---------------- |
+| Large: one counter in ten changing every s | 0.45 ms (1.5 ms)        | 0.9 ms (5 ms) | 0.05 ms      | +0.3 ms          |
+| Extreme: every counter changing every s    | 2.5 ms (8 ms)           | 2.4 ms (8 ms) | 0.11 ms      | +0.35 ms         |
 
-Measured on one desktop machine; a tick at 60 UPS has 16.7 ms. The cost grows with the number of non-zero
+Measured on one Windows desktop; a tick at 60 UPS has 16.7 ms. Writing a file costs about 4 ms however
+little is written, so with files the mod writes once a second and that tick is the slowest one; when the
+daemon runs the server, records go to it every 10 ticks for much less. The cost grows with the number of non-zero
 counters (all are read each cycle) and with how many change (only those are written). Both loads are busier
 than most real bases. On a megabase that is short on UPS, raise the interval (300 = every 5 seconds).
 

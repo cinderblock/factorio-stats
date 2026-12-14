@@ -63,7 +63,7 @@ change in a record happened within the last `interval` ticks. (The first cycle o
 interval boundaries and may run past the next one, which is then skipped; that one gap is up to two
 intervals.)
 
-The mod buffers records and appends them to the segment file at most every 10 ticks, so a reader may see
+The mod buffers records and writes them every 60 ticks to files, or every 10 ticks to stdout, so a reader may see
 several ticks' records arrive at once. Records within a file are always in tick order.
 
 Daemon rules:

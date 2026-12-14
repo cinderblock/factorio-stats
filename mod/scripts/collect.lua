@@ -46,6 +46,17 @@ local writers = {
   end,
 }
 
+-- How often buffered records are written, per sink. A helpers.write_file call costs milliseconds however little
+-- it writes (it opens and closes the file; measured about 4 ms on Windows), and the daemon looks for new
+-- files once a second anyway. A print to the daemon's pipe is cheap, so records can leave sooner.
+local FLUSH_TICKS = { file = 60, stdout = 10 }
+
+--- Ticks between writes of buffered records for the current sink.
+--- @return integer
+function collect.flush_ticks()
+  return FLUSH_TICKS[sink]
+end
+
 function collect.started()
   return state.out ~= nil
 end
