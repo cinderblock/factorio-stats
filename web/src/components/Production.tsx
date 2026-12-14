@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { api, type Kind, type Rate, type RateWindow, type World } from '../api.ts';
 import { amount, duration, prettyName, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_MINUTE } from '../format.ts';
 import { useAsync, useSeries, type SeriesSelection } from '../hooks.ts';
+import { Choice, Segmented } from './controls.tsx';
 import { SeriesChart } from './SeriesChart.tsx';
 
 const KINDS: { kind: Kind; label: string }[] = [
@@ -25,26 +26,6 @@ const RANGES: { label: string; ticks: number }[] = [
   { label: '30d', ticks: 30 * TICKS_PER_DAY },
   { label: 'All', ticks: Number.MAX_SAFE_INTEGER },
 ];
-
-function Segmented<T extends string>({
-  value,
-  options,
-  onChange,
-}: {
-  value: T;
-  options: { value: T; label: string }[];
-  onChange: (v: T) => void;
-}) {
-  return (
-    <div className="segmented" role="group">
-      {options.map(o => (
-        <button key={o.value} className={o.value === value ? 'active' : ''} onClick={() => onChange(o.value)}>
-          {o.label}
-        </button>
-      ))}
-    </div>
-  );
-}
 
 function sameSeries(a: SeriesSelection | undefined, r: Rate, kind: Kind) {
   return a?.kind === kind && a.name === r.name && a.quality === r.quality;
@@ -70,7 +51,10 @@ export function Production({ world }: { world: World }) {
   const series = useSeries(world, selection, span);
 
   const surfaces = useMemo(
-    () => world.surfaces.map(s => ({ value: s.name, label: s.platform ?? prettyName(s.planet ?? s.name) })),
+    () => [
+      { value: '', label: 'All surfaces' },
+      ...world.surfaces.map(s => ({ value: s.name, label: s.platform ?? prettyName(s.planet ?? s.name) })),
+    ],
     [world.surfaces],
   );
 
@@ -80,16 +64,19 @@ export function Production({ world }: { world: World }) {
     <section className="panel production">
       <div className="toolbar">
         <h2>Production</h2>
-        <Segmented value={kind} options={KINDS.map(k => ({ value: k.kind, label: k.label }))} onChange={setKind} />
-        <Segmented value={window} options={WINDOWS.map(w => ({ value: w, label: w }))} onChange={setWindow} />
-        <select value={surface} onChange={e => setSurface(e.target.value)} aria-label="Surface">
-          <option value="">All surfaces</option>
-          {surfaces.map(s => (
-            <option key={s.value} value={s.value}>
-              {s.label}
-            </option>
-          ))}
-        </select>
+        <Segmented
+          label="Statistic"
+          value={kind}
+          options={KINDS.map(k => ({ value: k.kind, label: k.label }))}
+          onChange={setKind}
+        />
+        <Segmented
+          label="Rate window"
+          value={window}
+          options={WINDOWS.map(w => ({ value: w, label: w }))}
+          onChange={setWindow}
+        />
+        <Choice label="Surface" value={surface} options={surfaces} onChange={setSurface} />
       </div>
 
       {selection && (
@@ -100,6 +87,7 @@ export function Production({ world }: { world: World }) {
               {selection.quality && selection.quality !== 'normal' && <span className="tag">{selection.quality}</span>}
             </h3>
             <Segmented
+              label="Chart range"
               value={String(range)}
               options={RANGES.map(r => ({ value: String(r.ticks), label: r.label }))}
               onChange={v => setRange(Number(v))}

@@ -293,7 +293,7 @@ table.grid {
 }
 
 .segmented button,
-select,
+.picker button,
 button.link {
   font: inherit;
   color: var(--text);
@@ -304,15 +304,65 @@ button.link {
   cursor: pointer;
 }
 
-.segmented button.active {
+.segmented button[data-hovered]:not([data-selected]),
+.picker button[data-hovered] {
+  background: #ffffff10;
+}
+
+.segmented button[data-selected] {
   background: var(--accent);
   color: #1b1b1b;
   font-weight: 600;
 }
 
-select {
+.segmented button[data-focus-visible],
+.picker button[data-focus-visible],
+.picker-popover [role='option'][data-focus-visible] {
+  outline: 2px solid var(--blue);
+  outline-offset: 1px;
+}
+
+.picker button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   background: var(--inset);
   border: 1px solid var(--panel-edge);
+}
+
+.picker .chevron {
+  color: var(--muted);
+}
+
+.picker-popover {
+  min-width: var(--trigger-width);
+  max-height: 60vh;
+  overflow: auto;
+  background: var(--panel);
+  border: 1px solid var(--panel-edge);
+  border-radius: 4px;
+  box-shadow: 0 6px 20px #0008;
+}
+
+.picker-popover [role='listbox'] {
+  padding: 3px;
+  outline: none;
+}
+
+.picker-popover [role='option'] {
+  padding: 4px 10px;
+  border-radius: 3px;
+  cursor: pointer;
+  outline: none;
+}
+
+.picker-popover [role='option'][data-focused] {
+  background: #ffffff10;
+}
+
+.picker-popover [role='option'][data-selected] {
+  color: var(--accent);
+  font-weight: 600;
 }
 
 button.link {

@@ -75,7 +75,7 @@ export function Planets({ world }: { world: World }) {
                   <strong>{prettyName(name)}</strong>
                   <span className="big">{percent(e.factor)}</span>
                 </div>
-                <div className="bar" title="Evolution factor">
+                <div className="bar">
                   <div style={{ width: percent(e.factor) }} />
                 </div>
                 <div className="muted small">

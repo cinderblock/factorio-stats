@@ -3,6 +3,7 @@ import { api, type Status, type World } from './api.ts';
 import { ago, duration } from './format.ts';
 import { useAsync, useNow, useWorld } from './hooks.ts';
 import { Events, Planets, Players, ResearchCard } from './components/Cards.tsx';
+import { Choice } from './components/controls.tsx';
 import { Production } from './components/Production.tsx';
 
 const STATUS_TEXT: Record<Status, string> = {
@@ -82,19 +83,19 @@ function Header({
       <div className="title">
         <h1>Factorio Stats</h1>
         {worlds.length > 1 && (
-          <select value={world.id} onChange={e => onSelect(e.target.value)} aria-label="World">
-            {worlds.map(w => (
-              <option key={w.id} value={w.id}>
-                {w.id}
-              </option>
-            ))}
-          </select>
+          <Choice
+            label="World"
+            value={world.id}
+            options={worlds.map(w => ({ value: w.id, label: w.id }))}
+            onChange={onSelect}
+          />
         )}
       </div>
       <div className="facts">
-        <span className={`status ${world.status}`} title={connected ? 'Live stream connected' : 'Reconnecting…'}>
+        <span className={`status ${world.status}`}>
           <span className={`dot ${connected ? 'on' : 'off'}`} />
           {STATUS_TEXT[world.status]}
+          {!connected && ' · reconnecting…'}
         </span>
         <span>
           Game time <strong>{duration(world.last_tick)}</strong>
