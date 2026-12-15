@@ -218,8 +218,8 @@ status}`. Result arrives on the stream or `GET /api/control/requests/:id`.
 4. ✅ Web combinator entity and channels, in-game tests (inputs read, outputs set, blueprint tags).
 5. ✅ Generic `Tailer` (record handler trait). Daemon `control` module: tokens, roles, rate limits, audit, API, SSE, paused-hold logic.
 6. ✅ `factorio-control-chaos` example mod (spawn enemies, a disaster or two) through the public API.
-7. Web control panel in `web/` (needs your yes as a new UI surface).
-8. ▶ `docs/control-protocol.md`, README sections.
+7. ⏸ Web control panel in `web/` (needs your yes as a new UI surface).
+8. ✅ `docs/control-protocol.md`, README sections.
 
 ## Findings
 
@@ -342,11 +342,17 @@ value)`). Every entry point (remote, commands, build events, `on_tick`) now runs
 - [x] Step 6: `chaos-mod/` (`factorio-control-chaos`, interface `fctl-chaos`): `attack` (enemy group spawned
       `distance` away, sent with `attack_area`) and `meteor` (explosions, damage, huge rock), events `attack` and
       `meteor-landed`. Public API only. `chaos` scenario (5 tests); the test mod and every sandbox now load it.
-- [ ] Step 7 (needs your yes), step 8
+- [x] Step 8: `docs/control-protocol.md` (setup, security, HTTP API, stream, built-ins, web combinator,
+      extension API, wire protocol, records, testing); README parts list, setup and development notes.
+- [x] Fix: heartbeats carry their interval; "running" = two heartbeats not missed (min 3 s). Was a fixed 3 s,
+      which would have held every request with `fctl-heartbeat-interval` > 60.
+- [ ] Step 7: web control panel (waiting on your yes)
 
 ## Open questions
 
-None open.
+1. Step 7, the web control panel, is a new UI surface: build it? Recommendation: yes, as a "Control" view in the
+   existing dashboard (status, action forms generated from `/api/control/actions` schemas, channel inputs and
+   output editors, live results), with the token pasted once and kept in `localStorage`.
 
 ## Things not to do
 

@@ -11,6 +11,11 @@ It has three parts:
   dashboard.
 - **`web/`**: the dashboard (React).
 
+Optionally, web clients can also act in the game: chat, custom events, circuit signals through a web
+combinator, and actions other mods register. That is **`control-mod/`** (the `factorio-control` mod) plus the
+daemon's `/api/control`; **`chaos-mod/`** is an example add-on (enemy attacks, meteors). See
+[docs/control-protocol.md](docs/control-protocol.md).
+
 ## Why a mod and not RCON
 
 v1 polled the server over RCON every few seconds. Every RCON command is processed as part of a game tick,
@@ -20,7 +25,8 @@ even while the game is paused, and frequent polling visibly lagged the game. v2 
   only the counters that changed, spreading the work over several ticks.
 - While the server is paused (for example `auto_pause` with nobody online) no ticks run, so the mod does
   nothing and adds no load. Nothing is lost: counters are cumulative.
-- The daemon only reads files. It needs no RCON password and never sends anything to the game.
+- For statistics the daemon only reads files: no RCON, nothing sent to the game. (The optional web control
+  uses RCON only to deliver requests, and holds them while the server is paused.)
 - When the mod is added to an existing save, it **backfills** the game's own built-in history (the data
   behind the in-game production graphs, up to 1000 hours) slowly in the background, so charts start
   long before the mod was installed.
@@ -122,11 +128,14 @@ bun run test     # web unit tests + daemon tests
 bun run check    # formatting, types, clippy
 bun run dev      # dashboard dev server, proxies /api to a daemon on :3000
 
-# Tests against the real game: Lua unit tests in-game, then game → files → daemon end to end.
+# Tests against the real game: Lua unit tests in-game, a headless server over RCON, game → files → daemon
+# end to end, and (Windows) a two-peer multiplayer desync test.
 FACTORIO_BIN=/path/to/factorio/bin/x64/factorio cargo test --test factorio
 ```
 
 The game tests use their own temporary data directory and never touch your saves or settings. They take
-about 5 seconds.
+about 30 seconds. The desync test starts a real game client on a hidden Windows desktop, so nothing appears on
+screen.
 
-The file format between the mod and the daemon is documented in [docs/protocol.md](docs/protocol.md).
+The file format between the mod and the daemon is documented in [docs/protocol.md](docs/protocol.md); web
+control in [docs/control-protocol.md](docs/control-protocol.md).
