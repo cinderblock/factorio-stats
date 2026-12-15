@@ -12,7 +12,8 @@ use tokio::sync::{Notify, broadcast};
 
 use super::auth::Role;
 
-/// The game counts as running while heartbeats (one per game second by default) keep arriving.
+/// The game counts as running while heartbeats keep arriving: one is due every `interval` ticks (60 by default,
+/// one per second), and the game is paused or stopped once two are missing. Never less than this.
 pub const HEARTBEAT_FRESH: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -58,6 +59,8 @@ pub struct GameView {
     pub tick: u64,
     /// Wall-clock time (ms) the last heartbeat was written, from its file's modification time.
     pub heartbeat_ms: Option<i64>,
+    /// Ticks between heartbeats, from the last one.
+    pub heartbeat_interval: Option<u32>,
     pub players_online: u32,
     pub actions: BTreeMap<String, ActionDef>,
     pub events: BTreeMap<String, EventDef>,
@@ -70,7 +73,13 @@ pub struct GameView {
 
 impl GameView {
     pub fn running(&self, now_ms: i64) -> bool {
-        self.heartbeat_ms.is_some_and(|t| now_ms - t < HEARTBEAT_FRESH.as_millis() as i64)
+        self.heartbeat_ms.is_some_and(|t| now_ms - t < self.heartbeat_fresh().as_millis() as i64)
+    }
+
+    /// How old the last heartbeat may be while the game still counts as running.
+    pub fn heartbeat_fresh(&self) -> Duration {
+        let interval = Duration::from_secs_f64(f64::from(self.heartbeat_interval.unwrap_or(60)) / 60.0);
+        HEARTBEAT_FRESH.max(interval * 2 + Duration::from_secs(1))
     }
 
     pub fn linked(&self, principal: &str, player: &str) -> bool {

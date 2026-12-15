@@ -63,9 +63,10 @@ impl ControlSink {
                 *view = GameView { world: Some(world.clone()), tick: record.tick, ..GameView::default() };
                 None
             }
-            Kind::Heartbeat { players_online, .. } => {
+            Kind::Heartbeat { players_online, interval, .. } => {
                 // The service's watchdog announces running/paused changes.
                 view.heartbeat_ms = Some(modified_ms);
+                view.heartbeat_interval = *interval;
                 view.players_online = *players_online;
                 None
             }
@@ -281,6 +282,14 @@ mod tests {
         assert!(!shared.read(|v| v.running(super::super::auth::now_ms())));
         sink.apply("w", &beat, source(SystemTime::now())).unwrap();
         assert!(shared.read(|v| v.running(super::super::auth::now_ms())));
+
+        // A long heartbeat interval stretches the window.
+        let slow = records(&[
+            r#"{"type":"heartbeat","ticks_played":60,"players_online":1,"queued":0,"interval":600,"tick":60}"#,
+        ]);
+        sink.apply("w", &slow, source(SystemTime::now() - std::time::Duration::from_secs(15))).unwrap();
+        assert!(shared.read(|v| v.running(super::super::auth::now_ms())), "due every 10 s; two missed after 21 s");
+        assert_eq!(shared.read(|v| v.heartbeat_fresh()), std::time::Duration::from_secs(21));
     }
 
     #[test]

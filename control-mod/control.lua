@@ -100,6 +100,7 @@ script.on_event(defines.events.on_tick, function(event)
       ticks_played = game.ticks_played,
       players_online = #game.connected_players,
       queued = requests.queued(),
+      interval = cfg().heartbeat,
     })
   end
   if requests.queued() > 0 then

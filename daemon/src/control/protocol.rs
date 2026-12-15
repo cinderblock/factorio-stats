@@ -26,6 +26,8 @@ pub enum Kind {
         ticks_played: u64,
         players_online: u32,
         queued: u32,
+        /// Ticks between heartbeats (the `fctl-heartbeat-interval` setting).
+        interval: Option<u32>,
     },
     Registry {
         actions: Value,
