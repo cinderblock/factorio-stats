@@ -430,6 +430,126 @@ async fn control_over_rcon() {
     }
 }
 
+/// The whole control path on a real server: HTTP → daemon (auth, audit) → RCON → mod → output files →
+/// daemon (view, audit, results).
+#[tokio::test]
+async fn daemon_control_end_to_end() {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode, header};
+    use factorio_stats::control::{self, auth::Role, ingest::ControlSink, service::Settings, view::Shared};
+    use http_body_util::BodyExt;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tower::ServiceExt;
+
+    let Some(bin) = factorio() else { return };
+    let sandbox = Sandbox::new(bin);
+    let server = sandbox.start_server("server");
+
+    let db_path = sandbox.root.join("control.db");
+    let conn = control::db::open_and_migrate(&db_path).unwrap();
+    let web = control::auth::create(&conn, "web", Role::Interact, None).unwrap();
+    let ops = control::auth::create(&conn, "ops", Role::Admin, None).unwrap();
+    let shared = Arc::new(Shared::new(control::ingest::load_view(&conn).unwrap()));
+    let mut sink = ControlSink::new(conn, shared.clone());
+    let tailer = Tailer { root: sandbox.script_output().join("factorio-control"), delete_consumed: true };
+    let stop = Arc::new(AtomicBool::new(false));
+    let ingest = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                tailer.poll(&mut sink).unwrap();
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        })
+    };
+    let control = Arc::new(control::service::Control::new(
+        server.link(),
+        shared.clone(),
+        control::db::open(&db_path).unwrap(),
+        Settings { paused_hold: Duration::from_secs(10) },
+    ));
+    let app = control::api::router(control.clone());
+    let call = async |token: &str, method: &str, uri: &str, body: Option<Value>| {
+        let req = Request::builder().method(method).uri(uri).header(header::AUTHORIZATION, format!("Bearer {token}"));
+        let req = match body {
+            Some(b) => req.header(header::CONTENT_TYPE, "application/json").body(Body::from(b.to_string())),
+            None => req.body(Body::empty()),
+        };
+        let res = app.clone().oneshot(req.unwrap()).await.unwrap();
+        let status = res.status();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+    };
+    let wait = async |what: &str, check: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        while !check() {
+            assert!(start.elapsed() < Duration::from_secs(20), "no {what}:\n{}", server.log());
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+
+    wait("running game with a registry", &|| {
+        shared.read(|v| v.running(control::auth::now_ms()) && v.actions.contains_key("fctl.chat"))
+    })
+    .await;
+    let (status, body) = call(&web, "GET", "/api/control/status", None).await;
+    assert_eq!((status, &body["running"]), (StatusCode::OK, &Value::Bool(true)), "{body}");
+
+    let (status, ack) = call(
+        &web,
+        "POST",
+        "/api/control/actions/fctl.chat",
+        Some(serde_json::json!({ "args": { "text": "The Factory Must Grow!" } })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{ack}");
+    assert_eq!(ack["status"], "done");
+    let id = ack["id"].as_str().unwrap().to_owned();
+    let uri = format!("/api/control/requests/{id}");
+    let mut trail = Value::Null;
+    let start = Instant::now();
+    while trail["result"].is_null() {
+        assert!(start.elapsed() < Duration::from_secs(10), "no result record for {id}: {trail}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        trail = call(&web, "GET", &uri, None).await.1;
+    }
+    assert_eq!(trail["result"]["ok"], true, "{trail}");
+    let kinds: Vec<&str> = trail["trail"].as_array().unwrap().iter().map(|r| r["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["submitted", "ack", "result"]);
+
+    // The mod's own checks: no such player (admins skip the daemon's link check).
+    let (status, ack) = call(
+        &ops,
+        "POST",
+        "/api/control/actions/fctl.say",
+        Some(serde_json::json!({ "args": { "text": "hi" }, "as_player": "nobody" })),
+    )
+    .await;
+    assert_eq!((status, &ack["code"]), (StatusCode::UNPROCESSABLE_ENTITY, &Value::from("invalid_args")), "{ack}");
+
+    // The scenario feeds 5 iron plates into the "desync" channel; set its outputs from the web.
+    wait("channel inputs", &|| {
+        shared.read(|v| v.channels.get("desync").is_some_and(|c| c.inputs.contains_key("item/iron-plate/normal")))
+    })
+    .await;
+    let (_, channel) = call(&web, "GET", "/api/control/channels/desync", None).await;
+    assert_eq!(channel["inputs"][0]["count"], 5, "{channel}");
+    let outputs = serde_json::json!([{ "signal": { "type": "virtual", "name": "signal-A" }, "count": 42 }]);
+    let (status, ack) =
+        call(&web, "PUT", "/api/control/channels/desync/outputs", Some(serde_json::json!({ "signals": outputs })))
+            .await;
+    assert_eq!(status, StatusCode::OK, "{ack}");
+    wait("outputs record", &|| shared.read(|v| v.channels["desync"].outputs.len() == 1)).await;
+    assert_eq!(shared.read(|v| v.channels["desync"].outputs[0]["count"].clone()), 42);
+
+    // Saved with the offsets, for a daemon restart.
+    let saved = control::ingest::load_view(&control::db::open(&db_path).unwrap()).unwrap();
+    assert_eq!(saved.channels["desync"].outputs, shared.read(|v| v.channels["desync"].outputs.clone()));
+
+    stop.store(true, Ordering::Relaxed);
+    ingest.join().unwrap();
+}
+
 /// Multiplayer determinism: a server and one real client (on a hidden desktop, so nothing shows on screen) run the
 /// same control workload; then a hash of the control mod's storage is written into the map and a CRC check forced.
 #[cfg(windows)]

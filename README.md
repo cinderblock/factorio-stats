@@ -69,6 +69,21 @@ an environment variable; see `factorio-stats --help`. By default it deletes outp
 Retention is measured in game time: 1-minute buckets for 7 days, 10-minute buckets for 90 days, hourly
 forever (`--keep-minutes-hours`, `--keep-ten-minutes-hours`).
 
+**Web control (optional).** With the `factorio-control` mod (`control-mod/`) on the server, the daemon can also
+let authorized web clients act in the game over RCON. Start the server with `--rcon-bind 127.0.0.1:<port>
+--rcon-password <password>`, put the password in a file only the daemon can read, and add:
+
+```sh
+  --rcon-addr 127.0.0.1:27015 \
+  --rcon-password-file /etc/factorio-stats/rcon-password \
+  --control-db /var/lib/factorio-stats/control.db
+```
+
+Each caller gets its own token: `factorio-stats control token create --name twitch-bot --role interact` prints
+it once (roles: `observe`, `interact`, `player`, `admin`; `--actions fctl.chat,chaos.*` narrows it further).
+`control token list`, `control token revoke <name>` and `control audit` manage the rest. The API is under
+`/api/control/` and every route needs `Authorization: Bearer <token>`.
+
 ### 3. Reverse proxy (optional)
 
 The live stream is server-sent events, so turn off proxy buffering for it:

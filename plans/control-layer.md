@@ -216,8 +216,8 @@ status}`. Result arrives on the stream or `GET /api/control/requests/:id`.
 3. ✅ Mod skeleton `factorio-control`: `/fctl` command, envelope, dedup, output writer, heartbeat, registry
    discovery; built-ins `fctl.chat`, `fctl.raise`, `fctl.link`. In-game unit tests.
 4. ✅ Web combinator entity and channels, in-game tests (inputs read, outputs set, blueprint tags).
-5. ▶ Generic `Tailer` (record handler trait). Daemon `control` module: tokens, roles, rate limits, audit, API, SSE, paused-hold logic.
-6. `factorio-control-chaos` example mod (spawn enemies, a disaster or two) through the public API.
+5. ✅ Generic `Tailer` (record handler trait). Daemon `control` module: tokens, roles, rate limits, audit, API, SSE, paused-hold logic.
+6. ▶ `factorio-control-chaos` example mod (spawn enemies, a disaster or two) through the public API.
 7. Web control panel in `web/` (needs your yes as a new UI surface).
 8. `docs/control-protocol.md`, README sections.
 
@@ -291,6 +291,29 @@ value)`). Every entry point (remote, commands, build events, `on_tick`) now runs
 - **Input scanning is all channels every `fctl-signal-interval` ticks (default 10)**, not spread over ticks.
   Fine for tens of channels; spread it like the stats collector if someone runs hundreds.
 
+- **Step 5 shape** (`daemon/src/control/`): `protocol` (records), `view` (`GameView` + broadcast `Update`s),
+  `ingest` (`ControlSink`: applies records, audits `result`s, saves the view JSON and the file offsets in one
+  transaction, so a restart resumes), `auth` (tokens), `db` (schema, append-only `audit`), `limits` (token
+  buckets per principal × action, role defaults when an action declares none, global cap 3000/min burst 100),
+  `service` (`Control`: check → `denied` | `submitted` → hold while paused → send with one resend of the same id
+  → `ack` | `failed`), `schema` (param spec → JSON Schema), `api` (`/api/control/*`).
+- **"Running" is judged from the heartbeat file's modification time**, not the record's tick: replaying old files
+  at startup must not count as running. Fresh = written within 3 s.
+- **HTTP mapping**: mod `done` → 200, `queued`/`duplicate` → 202 (result on the stream), `rejected`/`failed` →
+  422; daemon refusals 401/403/404/400/429 (`Retry-After`)/503 (`game_paused`, `no_game`)/502 (link). Bodies are
+  always `{code, error}` or the ack.
+- **EventSource can't send `Authorization`**, so web clients read `/api/control/stream` with `fetch` and a stream
+  reader. Tokens are never accepted in query strings (they end up in logs).
+- **Revoked principals can be re-created** with a new token (rotation keeps the name, so the audit trail
+  continues). Active ones can't be overwritten.
+- **The `channel` record now carries `outputs`**, so the daemon's view of outputs survives a session restart.
+- **`daemon_control_end_to_end` passes on 2.1.24** (1.5 s): HTTP → auth/audit → RCON → mod → files → view; audit
+  trail `["submitted", "ack", "result"]`; channel inputs `iron-plate=5` from the scenario; outputs set from the
+  web; the view reloads from the DB.
+- **Not done in step 5**: latest-wins coalescing of signal writes (the plan's "≤10 Hz per channel"). Writes are
+  rate-limited instead (`fctl.signals.set` declares 600/min, burst 60). Add coalescing if the panel's sliders
+  need it.
+
 ## Progress
 
 - [x] Read README, protocol, mod, daemon, tests
@@ -308,7 +331,10 @@ value)`). Every entry point (remote, commands, build events, `on_tick`) now runs
       `fctl.signals.set`/`get`, `/fctl channel` roles, custom GUI, blueprint tags, paste/clone, adoption of
       unregistered combinators, `signals`/`outputs`/`channel` records. `combinator` scenario (13 steps) and
       covered by the desync tests.
-- [ ] Steps 5–8
+- [x] Step 5: daemon control module, CLI (`control token create|list|revoke`, `control audit`), flags
+      (`--rcon-addr`, `--rcon-password-file`, `--control-db`, `--control-paused-hold`). 27 unit/API tests +
+      `daemon_control_end_to_end` on a real server.
+- [ ] Steps 6–8
 
 ## Open questions
 

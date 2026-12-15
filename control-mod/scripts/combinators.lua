@@ -300,6 +300,16 @@ function combinators.state(name)
   }
 end
 
+local function emit_channel(name, ch)
+  emit.record({
+    type = 'channel',
+    channel = name,
+    read_role = ch.read_role,
+    write_role = ch.write_role,
+    outputs = ch.outputs,
+  })
+end
+
 --- Set who may read and write a channel (in-game admins). Returns true, or nil and an error.
 function combinators.set_roles(name, read_role, write_role)
   if (read_role and not roles.valid(read_role)) or (write_role and not roles.valid(write_role)) then
@@ -308,14 +318,14 @@ function combinators.set_roles(name, read_role, write_role)
   local ch = get_channel(name)
   ch.read_role = read_role or ch.read_role
   ch.write_role = write_role or ch.write_role
-  emit.record({ type = 'channel', channel = name, read_role = ch.read_role, write_role = ch.write_role })
+  emit_channel(name, ch)
   return true
 end
 
---- Every channel's roles, for the session start.
+--- Every channel's roles and outputs, for the session start.
 function combinators.emit_channels()
   for name, ch in pairs(storage.channels) do
-    emit.record({ type = 'channel', channel = name, read_role = ch.read_role, write_role = ch.write_role })
+    emit_channel(name, ch)
   end
 end
 

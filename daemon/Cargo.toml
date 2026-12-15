@@ -1,6 +1,6 @@
 [package]
 name = "factorio-stats"
-description = "Daemon that ingests the factorio-stats mod's output and serves a dashboard API"
+description = "Daemon that ingests the factorio-stats mod's output, serves a dashboard API, and relays web control requests to the factorio-control mod"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,15 +16,18 @@ anyhow = "1.0.104"
 axum = "0.8.9"
 clap = { version = "4.6.9", features = ["derive", "env"] }
 futures-util = "0.3.34"
+getrandom = "0.4.4"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+sha2 = "0.11.3"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "signal", "time", "sync", "net", "io-util"] }
 tokio-stream = { version = "0.1.19", features = ["sync"] }
 tower-http = { version = "0.7.1", features = ["fs", "compression-gzip", "trace"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+uuid = { version = "1.29.3", features = ["v7"] }
 
 [dev-dependencies]
 http-body-util = "0.1.5"
