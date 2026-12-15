@@ -1,6 +1,6 @@
-//! Follows the mod's output: `<root>/<world>/<session>-<index>.jsonl`, where root is the game's
-//! `script-output/factorio-stats`. Files only ever grow, and only the newest file of a world is still being
-//! written, so older files can be deleted once fully read.
+//! Follows a mod's output: `<root>/<world>/<session>-<index>.jsonl`, where root is the game's
+//! `script-output/<mod>` (`factorio-stats` or `factorio-control`, which share this layout). Files only ever grow,
+//! and only the newest file of a world is still being written, so older files can be deleted once fully read.
 
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
@@ -10,14 +10,40 @@ use std::time::{Duration, SystemTime};
 use anyhow::{Context, Result};
 use tracing::{debug, info, warn};
 
-use crate::ingest::{Ingestor, Source};
-use crate::protocol::{self, Record};
-
 /// Read at most this much per batch, so a large backlog becomes several bounded transactions.
 const MAX_BATCH_BYTES: u64 = 4 * 1024 * 1024;
 
 /// A file modified this recently means the game is writing to it now.
 const LIVE_WINDOW: Duration = Duration::from_secs(30);
+
+/// Where a batch of records came from.
+pub struct Source<'a> {
+    /// File path relative to the output root, as stored in the sink's `files` table.
+    pub path: &'a str,
+    /// Offset to store once the batch is applied.
+    pub offset: u64,
+    /// Whether the file was written to recently, i.e. the game is running.
+    pub live: bool,
+    /// When the file was last written.
+    pub modified: SystemTime,
+}
+
+/// Where records go. Each sink keeps its own read offsets, stored atomically with what it applies.
+pub trait Sink {
+    type Record;
+
+    /// Parse one line. `Ok(None)` for record types this sink doesn't use.
+    fn parse(line: &str) -> Result<Option<Self::Record>>;
+
+    /// Stored read offset for a file (0 if unknown).
+    fn offset(&self, path: &str) -> Result<u64>;
+
+    /// Drop the stored offset of a deleted file.
+    fn forget_file(&self, path: &str) -> Result<()>;
+
+    /// Apply a batch from one world, storing `source.offset` with it. Returns whether anything visible changed.
+    fn apply(&mut self, world: &str, records: &[Self::Record], source: Source) -> Result<bool>;
+}
 
 #[derive(Debug, Clone)]
 pub struct OutputFile {
@@ -97,7 +123,7 @@ pub struct Tailer {
 
 impl Tailer {
     /// Read and apply everything new. Returns the worlds that changed.
-    pub fn poll(&self, ingestor: &mut Ingestor) -> Result<Vec<String>> {
+    pub fn poll<S: Sink>(&self, sink: &mut S) -> Result<Vec<String>> {
         let mut changed = Vec::new();
         let now = SystemTime::now();
         for files in scan(&self.root)? {
@@ -106,7 +132,7 @@ impl Tailer {
             let last = files.len() - 1;
             for (i, file) in files.iter().enumerate() {
                 let live = now.duration_since(file.modified).map_or(true, |age| age < LIVE_WINDOW);
-                let mut offset = ingestor.offset(&file.rel)?;
+                let mut offset = sink.offset(&file.rel)?;
                 if offset > file.len {
                     warn!(file = %file.rel, offset, len = file.len, "file shrank; reading it again from the start");
                     offset = 0;
@@ -116,16 +142,16 @@ impl Tailer {
                     if next == offset {
                         break;
                     }
-                    let records = parse_lines(&file.rel, &lines);
-                    world_changed |=
-                        ingestor.apply(&world, &records, Some(Source { path: &file.rel, offset: next, live }))?;
+                    let records = parse_lines::<S>(&file.rel, &lines);
+                    let source = Source { path: &file.rel, offset: next, live, modified: file.modified };
+                    world_changed |= sink.apply(&world, &records, source)?;
                     debug!(file = %file.rel, records = records.len(), offset = next, "applied");
                     offset = next;
                 }
                 if self.delete_consumed && i < last && offset >= file.len {
                     match fs::remove_file(&file.path) {
                         Ok(()) => {
-                            ingestor.forget_file(&file.rel)?;
+                            sink.forget_file(&file.rel)?;
                             info!(file = %file.rel, "deleted consumed output file");
                         }
                         Err(e) => warn!(file = %file.rel, error = %e, "could not delete consumed output file"),
@@ -140,12 +166,11 @@ impl Tailer {
     }
 }
 
-fn parse_lines(file: &str, lines: &[String]) -> Vec<Record> {
+fn parse_lines<S: Sink>(file: &str, lines: &[String]) -> Vec<S::Record> {
     lines
         .iter()
-        .filter_map(|line| match protocol::parse(line) {
-            Ok(Record::Unknown) => None,
-            Ok(r) => Some(r),
+        .filter_map(|line| match S::parse(line) {
+            Ok(r) => r,
             Err(e) => {
                 warn!(file, error = %e, line = %line.chars().take(200).collect::<String>(), "skipping unparseable record");
                 None
@@ -157,6 +182,7 @@ fn parse_lines(file: &str, lines: &[String]) -> Vec<Record> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ingest::Ingestor;
     use std::io::Write;
 
     fn append(path: &Path, data: &str) {

@@ -261,7 +261,12 @@ fn evolution_and_events_are_recorded() {
 fn file_offsets_commit_with_the_batch() {
     let (_d, mut ing) = ingestor();
     let records = vec![parse(&session(0)).unwrap()];
-    ing.apply(W, &records, Some(Source { path: "w/a.jsonl", offset: 123, live: true })).unwrap();
+    ing.apply(
+        W,
+        &records,
+        Some(Source { path: "w/a.jsonl", offset: 123, live: true, modified: std::time::SystemTime::now() }),
+    )
+    .unwrap();
     assert_eq!(ing.offset("w/a.jsonl").unwrap(), 123);
     assert!(ing.state(W).unwrap().last_seen.is_some(), "live data marks the world as seen");
 }

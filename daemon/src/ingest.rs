@@ -33,15 +33,7 @@ impl Default for Retention {
     }
 }
 
-/// Where a batch of records came from.
-pub struct Source<'a> {
-    /// File path relative to the output root, as stored in the `files` table.
-    pub path: &'a str,
-    /// Offset to store once the batch is applied.
-    pub offset: u64,
-    /// Whether the file was written to just now, i.e. the game is running.
-    pub live: bool,
-}
+pub use crate::tail::Source;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Dir {
@@ -92,6 +84,29 @@ impl Table {
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+impl crate::tail::Sink for Ingestor {
+    type Record = Record;
+
+    fn parse(line: &str) -> Result<Option<Record>> {
+        Ok(match crate::protocol::parse(line)? {
+            Record::Unknown => None,
+            r => Some(r),
+        })
+    }
+
+    fn offset(&self, path: &str) -> Result<u64> {
+        Ingestor::offset(self, path)
+    }
+
+    fn forget_file(&self, path: &str) -> Result<()> {
+        Ingestor::forget_file(self, path)
+    }
+
+    fn apply(&mut self, world: &str, records: &[Record], source: Source) -> Result<bool> {
+        Ingestor::apply(self, world, records, Some(source))
+    }
 }
 
 impl Ingestor {
