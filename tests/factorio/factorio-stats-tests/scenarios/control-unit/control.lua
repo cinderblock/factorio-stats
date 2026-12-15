@@ -164,9 +164,9 @@ end)
 test('registry: discovers manifests and reports bad ones', function()
   remote.call('factorio-control', 'refresh')
   local s = remote.call('factorio-control', 'status')
-  -- 8 built-ins + 6 from fctl-test
-  eq(s.actions, 14)
-  eq(s.events, 1)
+  -- 8 built-ins + 6 from fctl-test + 2 from the chaos example
+  eq(s.actions, 16)
+  eq(s.events, 3)
   eq(s.errors, 3, 'superuser role, bad event name, actions without a handler')
 end)
 

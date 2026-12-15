@@ -62,12 +62,14 @@ impl Sandbox {
         let mods = root.join("mods");
         copy_dir(&repo().join("mod"), &mods.join("factorio-stats"));
         copy_dir(&repo().join("control-mod"), &mods.join("factorio-control"));
+        copy_dir(&repo().join("chaos-mod"), &mods.join("factorio-control-chaos"));
         copy_dir(&repo().join("tests/factorio/factorio-stats-tests"), &mods.join("factorio-stats-tests"));
         let enabled = |name: &str, on: bool| format!(r#"{{"name":"{name}","enabled":{on}}}"#);
         let list = [
             enabled("base", true),
             enabled("factorio-stats", true),
             enabled("factorio-control", true),
+            enabled("factorio-control-chaos", true),
             enabled("factorio-stats-tests", true),
             enabled("quality", true),
             enabled("recycler", true),
@@ -217,6 +219,11 @@ fn control_lua_unit_tests() {
 #[test]
 fn web_combinator_tests() {
     run_lua_tests("combinator");
+}
+
+#[test]
+fn chaos_example_tests() {
+    run_lua_tests("chaos");
 }
 
 /// Run a scenario that uses `lib/harness.lua` and fail on any failed Lua test.

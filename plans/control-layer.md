@@ -217,9 +217,9 @@ status}`. Result arrives on the stream or `GET /api/control/requests/:id`.
    discovery; built-ins `fctl.chat`, `fctl.raise`, `fctl.link`. In-game unit tests.
 4. ✅ Web combinator entity and channels, in-game tests (inputs read, outputs set, blueprint tags).
 5. ✅ Generic `Tailer` (record handler trait). Daemon `control` module: tokens, roles, rate limits, audit, API, SSE, paused-hold logic.
-6. ▶ `factorio-control-chaos` example mod (spawn enemies, a disaster or two) through the public API.
+6. ✅ `factorio-control-chaos` example mod (spawn enemies, a disaster or two) through the public API.
 7. Web control panel in `web/` (needs your yes as a new UI surface).
-8. `docs/control-protocol.md`, README sections.
+8. ▶ `docs/control-protocol.md`, README sections.
 
 ## Findings
 
@@ -310,6 +310,11 @@ value)`). Every entry point (remote, commands, build events, `on_tick`) now runs
 - **`daemon_control_end_to_end` passes on 2.1.24** (1.5 s): HTTP → auth/audit → RCON → mod → files → view; audit
   trail `["submitted", "ack", "result"]`; channel inputs `iron-plate=5` from the scenario; outputs set from the
   web; the view reloads from the DB.
+- **The chaos actions can't run end to end in tests**: they are admin actions, `fctl-allow-admin` is off by
+  default, and only factorio-control can change its own runtime settings (flipping the default in the test mod's
+  `settings-updates.lua` would break the `disabled_in_game` test). The `chaos` scenario checks the gate through
+  `handle_batch` and runs the handlers through the same `params.validate` + remote call that `registry.call`
+  uses.
 - **Not done in step 5**: latest-wins coalescing of signal writes (the plan's "≤10 Hz per channel"). Writes are
   rate-limited instead (`fctl.signals.set` declares 600/min, burst 60). Add coalescing if the panel's sliders
   need it.
@@ -334,7 +339,10 @@ value)`). Every entry point (remote, commands, build events, `on_tick`) now runs
 - [x] Step 5: daemon control module, CLI (`control token create|list|revoke`, `control audit`), flags
       (`--rcon-addr`, `--rcon-password-file`, `--control-db`, `--control-paused-hold`). 27 unit/API tests +
       `daemon_control_end_to_end` on a real server.
-- [ ] Steps 6–8
+- [x] Step 6: `chaos-mod/` (`factorio-control-chaos`, interface `fctl-chaos`): `attack` (enemy group spawned
+      `distance` away, sent with `attack_area`) and `meteor` (explosions, damage, huge rock), events `attack` and
+      `meteor-landed`. Public API only. `chaos` scenario (5 tests); the test mod and every sandbox now load it.
+- [ ] Step 7 (needs your yes), step 8
 
 ## Open questions
 
