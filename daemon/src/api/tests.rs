@@ -157,6 +157,10 @@ async fn serves_the_dashboard_with_cache_headers() {
     let (status, _, worlds) = get(&app, "/api/worlds").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(worlds, serde_json::json!([]));
+    // Unknown API paths are JSON 404s, not the page.
+    let (status, _, body) = get(&app, "/api/control/status").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["code"], "not_found");
 }
 
 #[test]

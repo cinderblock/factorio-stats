@@ -14,7 +14,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::middleware;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{any, get};
 use axum::{Json, Router};
 use futures_util::{Stream, StreamExt, stream};
 use rusqlite::Connection;
@@ -141,6 +141,8 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
         .route("/api/worlds/{id}/events", get(get_events))
         .route("/api/worlds/{id}/evolution", get(get_evolution))
         .route("/api/stream", get(stream_updates))
+        // Unknown API paths answer JSON, not the dashboard page. Routers merged later (control) still win.
+        .route("/api/{*rest}", any(api_not_found))
         .with_state(state);
     let app = match web_dir {
         Some(dir) => {
@@ -154,6 +156,11 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
     };
     // The default predicate skips text/event-stream, so the live stream is not buffered.
     app.layer(CompressionLayer::new())
+}
+
+async fn api_not_found(uri: Uri) -> Response {
+    let body = serde_json::json!({ "code": "not_found", "error": format!("no API route {}", uri.path()) });
+    (StatusCode::NOT_FOUND, Json(body)).into_response()
 }
 
 /// Vite puts content hashes in every file name under /assets, so those never change. Everything else (the
