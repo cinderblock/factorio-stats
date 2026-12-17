@@ -18,6 +18,11 @@ web client ──HTTP──▶ daemon ──RCON /fctl {…}──▶ factorio-c
 3. Run the daemon with `--rcon-addr 127.0.0.1:27015 --rcon-password-file <file> --control-db <path>`.
 4. Give each caller its own token: `factorio-stats control token create --name <name> --role <role>`.
 
+The dashboard's **Control** tab (`/?view=control`, [`web/src/control/`](../web/src/control/)) is a ready-made
+client: sign in with a token, run any action you may call from a form generated from its schema, edit channel
+outputs, and follow results and events on the stream. The token is kept in the browser's `localStorage` until
+you sign out.
+
 Anyone with the RCON password can run any Lua on the server, so the password stays in a file only the daemon can
 read, and RCON stays on loopback. The daemon is the real gate; the mod's own checks are defense in depth.
 

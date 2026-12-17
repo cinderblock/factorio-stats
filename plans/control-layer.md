@@ -218,7 +218,7 @@ status}`. Result arrives on the stream or `GET /api/control/requests/:id`.
 4. ✅ Web combinator entity and channels, in-game tests (inputs read, outputs set, blueprint tags).
 5. ✅ Generic `Tailer` (record handler trait). Daemon `control` module: tokens, roles, rate limits, audit, API, SSE, paused-hold logic.
 6. ✅ `factorio-control-chaos` example mod (spawn enemies, a disaster or two) through the public API.
-7. ⏸ Web control panel in `web/` (needs your yes as a new UI surface).
+7. ✅ Web control panel in `web/`: a **Control** tab (`/?view=control`), approved 2026-12-17.
 8. ✅ `docs/control-protocol.md`, README sections.
 
 ## Findings
@@ -318,6 +318,18 @@ value)`). Every entry point (remote, commands, build events, `on_tick`) now runs
 - **Not done in step 5**: latest-wins coalescing of signal writes (the plan's "≤10 Hz per channel"). Writes are
   rate-limited instead (`fctl.signals.set` declares 600/min, burst 60). Add coalescing if the panel's sliders
   need it.
+- **Unknown `/api/*` paths returned the dashboard page** (200 HTML) when `--web-dir` is set, because the SPA
+  fallback caught them; a client couldn't tell "control not enabled" from success. They are JSON 404s now.
+- **React Aria fields default to native form validation**: once a field showed `isInvalid`, the browser blocked
+  every later submit of that form (a second sign-in sent no request at all; only the first 401 reached the
+  daemon). The panel validates itself, so its fields use `validationBehavior="aria"`.
+- **The panel is a lazy chunk** (`ControlView-*.js`, 270 kB, 81 kB gzipped, mostly React Aria), so the stats
+  page stays at its old size and Vite's chunk-size warning is gone.
+- **Panel checked in headless Chromium against a real server and daemon** (Playwright script in the session
+  scratchpad, not in the repo): sign-in errors, admin and interact tokens, grouped actions, required-field checks,
+  `fctl.chat`, `fctl.ping`, `fctl-test.place` (`{"placed":true}`), meteor refused `disabled_in_game`, 429 shown
+  inline, enum chips, channel inputs (`iron-plate 5`), outputs edited to `signal-A 42`, activity list, token kept
+  across reload, 390 px layout with no sideways scroll. 17/17 steps pass.
 
 ## Progress
 
@@ -346,13 +358,16 @@ value)`). Every entry point (remote, commands, build events, `on_tick`) now runs
       extension API, wire protocol, records, testing); README parts list, setup and development notes.
 - [x] Fix: heartbeats carry their interval; "running" = two heartbeats not missed (min 3 s). Was a fixed 3 s,
       which would have held every request with `fctl-heartbeat-interval` > 60.
-- [ ] Step 7: web control panel (waiting on your yes)
+- [x] Step 7: web control panel: `web/src/control/` (token sign-in, status, schema-built action forms with React
+      Aria controls, channel inputs and outputs editor, live activity over `fetch` SSE with reconnect). 7 unit
+      tests (SSE parser, schema → args, outcomes) + the headless browser check above.
 
 ## Open questions
 
-1. Step 7, the web control panel, is a new UI surface: build it? Recommendation: yes, as a "Control" view in the
-   existing dashboard (status, action forms generated from `/api/control/actions` schemas, channel inputs and
-   output editors, live results), with the token pasted once and kept in `localStorage`.
+1. Commit the panel's browser check to the repo? It needs a running server and daemon, so it would be a new
+   `cargo test --test factorio` case that starts both and runs Playwright (under node, as a web devDependency).
+   Recommendation: yes, as a follow-up; about 30 s more test time.
+2. Push `control-layer`? Not pushed; this repo has no rule on pushing.
 
 ## Things not to do
 

@@ -90,6 +90,10 @@ it once (roles: `observe`, `interact`, `player`, `admin`; `--actions fctl.chat,c
 `control token list`, `control token revoke <name>` and `control audit` manage the rest. The API is under
 `/api/control/` and every route needs `Authorization: Bearer <token>`.
 
+The dashboard's **Control** tab (`/?view=control`) is a panel for it: paste a token once (it stays in that
+browser until you sign out), then run actions from forms built from their argument schemas, edit channel outputs,
+and watch results and mod events live.
+
 ### 3. Reverse proxy (optional)
 
 The live stream is server-sent events, so turn off proxy buffering for it:
@@ -99,6 +103,11 @@ location / {
     proxy_pass http://127.0.0.1:3000;
 }
 location /api/stream {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_buffering off;
+    proxy_read_timeout 1h;
+}
+location /api/control/stream {
     proxy_pass http://127.0.0.1:3000;
     proxy_buffering off;
     proxy_read_timeout 1h;
