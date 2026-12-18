@@ -220,6 +220,10 @@ status}`. Result arrives on the stream or `GET /api/control/requests/:id`.
 6. ✅ `factorio-control-chaos` example mod (spawn enemies, a disaster or two) through the public API.
 7. ✅ Web control panel in `web/`: a **Control** tab (`/?view=control`), approved 2026-12-17.
 8. ✅ `docs/control-protocol.md`, README sections.
+9. ✅ UI/UX overhaul of the whole dashboard (Stats and Control) by Gemini 4 Neon, requested 2026-12-17: dark
+   "industrial telemetry" look, shared top bar, React Aria everywhere (world picker, production filters, search),
+   action search and mod filter chips, Local/UTC toggles, next-step hints on refusals. Shared controls in
+   `web/src/components/ui.tsx`. Browser check still 17/17 with no selector changes.
 
 ## Findings
 
@@ -330,6 +334,9 @@ value)`). Every entry point (remote, commands, build events, `on_tick`) now runs
   `fctl.chat`, `fctl.ping`, `fctl-test.place` (`{"placed":true}`), meteor refused `disabled_in_game`, 429 shown
   inline, enum chips, channel inputs (`iron-plate 5`), outputs edited to `signal-A 42`, activity list, token kept
   across reload, 390 px layout with no sideways scroll. 17/17 steps pass.
+
+- Neon overhaul moved React Aria into the Stats view, so the main bundle grew from 289 kB to 498 kB (161 kB gzip),
+  just under Vite's 500 kB warning; the Control chunk shrank to 110 kB. Split further if it crosses the limit.
 
 ## Progress
 

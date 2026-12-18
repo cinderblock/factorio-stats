@@ -54,3 +54,38 @@ export function prettyName(name: string): string {
   const s = name.replace(/[-_]/g, ' ');
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+/** Calendar date as YYYY-MM-DD in local time or UTC. */
+export function formatDate(ms: number, utc = false): string {
+  const d = new Date(ms);
+  const y = utc ? d.getUTCFullYear() : d.getFullYear();
+  const m = (utc ? d.getUTCMonth() : d.getMonth()) + 1;
+  const day = utc ? d.getUTCDate() : d.getDate();
+  return `${y}-${pad2(m)}-${pad2(day)}`;
+}
+
+/** Wall-clock time: local 12-hour with short zone, or UTC (HH:MM:SS UTC). */
+export function formatClock(ms: number, utc = false): string {
+  const d = new Date(ms);
+  if (utc) return `${d.toISOString().slice(11, 19)} UTC`;
+  return d.toLocaleTimeString(undefined, {
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: true,
+    timeZoneName: 'short',
+  });
+}
+
+/** Clock time, prefixed with YYYY-MM-DD when on a different day than `nowMs` (or when `alwaysDate` is true). */
+export function formatDateTime(ms: number, utc = false, nowMs?: number, alwaysDate = false): string {
+  const time = formatClock(ms, utc);
+  if (alwaysDate || (nowMs !== undefined && formatDate(ms, utc) !== formatDate(nowMs, utc))) {
+    return `${formatDate(ms, utc)} ${time}`;
+  }
+  return time;
+}

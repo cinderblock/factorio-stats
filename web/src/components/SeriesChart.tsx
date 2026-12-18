@@ -4,8 +4,8 @@ import 'uplot/dist/uPlot.min.css';
 import type { Point } from '../api.ts';
 import { amount, duration } from '../format.ts';
 
-const PRODUCED = '#ffa200';
-const CONSUMED = '#4aa3df';
+const PRODUCED = '#f59e0b';
+const CONSUMED = '#38bdf8';
 
 /** Produced and consumed per minute over game time. */
 export function SeriesChart({ points, height = 260 }: { points: Point[]; height?: number }) {
@@ -23,15 +23,17 @@ export function SeriesChart({ points, height = 260 }: { points: Point[]; height?
       cursor: { drag: { x: true, y: false } },
       axes: [
         {
-          stroke: '#aaa',
-          grid: { stroke: '#ffffff12' },
-          ticks: { stroke: '#ffffff20' },
+          stroke: '#96a3b3',
+          font: '11px ui-monospace, SFMono-Regular, Consolas, monospace',
+          grid: { stroke: 'rgba(148, 163, 184, 0.12)', width: 1 },
+          ticks: { stroke: 'rgba(148, 163, 184, 0.2)', width: 1 },
           values: (_, ticks) => ticks.map(t => duration(t)),
         },
         {
-          stroke: '#aaa',
-          grid: { stroke: '#ffffff12' },
-          ticks: { stroke: '#ffffff20' },
+          stroke: '#96a3b3',
+          font: '11px ui-monospace, SFMono-Regular, Consolas, monospace',
+          grid: { stroke: 'rgba(148, 163, 184, 0.12)', width: 1 },
+          ticks: { stroke: 'rgba(148, 163, 184, 0.2)', width: 1 },
           values: (_, ticks) => ticks.map(t => amount(t)),
           size: 56,
         },
@@ -41,15 +43,23 @@ export function SeriesChart({ points, height = 260 }: { points: Point[]; height?
         {
           label: 'Produced /min',
           stroke: PRODUCED,
-          fill: PRODUCED + '22',
-          width: 1.5,
+          fill: 'rgba(245, 158, 11, 0.16)',
+          width: 2,
           value: (_, v) => (v == null ? '' : amount(v)),
         },
-        { label: 'Consumed /min', stroke: CONSUMED, width: 1.5, value: (_, v) => (v == null ? '' : amount(v)) },
+        {
+          label: 'Consumed /min',
+          stroke: CONSUMED,
+          fill: 'rgba(56, 189, 248, 0.10)',
+          width: 2,
+          value: (_, v) => (v == null ? '' : amount(v)),
+        },
       ],
     };
     plot.current = new uPlot(opts, [[], [], []], target);
-    const resize = new ResizeObserver(() => plot.current?.setSize({ width: target.clientWidth, height }));
+    const resize = new ResizeObserver(() => {
+      if (target.clientWidth > 0) plot.current?.setSize({ width: target.clientWidth, height });
+    });
     resize.observe(target);
     return () => {
       resize.disconnect();

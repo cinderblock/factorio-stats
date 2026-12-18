@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Button } from 'react-aria-components';
+import { PulseIcon, TimeButton, ZoneToggle } from '../components/ui.tsx';
 import type { ActivityEntry, Control, RequestEntry } from './useControl.ts';
 
 /** Compact JSON for a result or error, cut short. */
@@ -28,45 +28,68 @@ export function outcome(e: RequestEntry): { tone: Tone; label: string; detail?: 
   return { tone: 'pending', label: status };
 }
 
-export function RequestSummary({ entry }: { entry: RequestEntry }) {
+/** Plain next-step guidance for common daemon and mod refusal codes. */
+function nextStep(code: string): string | undefined {
+  switch (code) {
+    case 'disabled_in_game':
+      return 'An in-game admin must enable this map setting before it can run.';
+    case 'lockdown':
+      return 'Run /fctl lockdown off in game to allow actions again.';
+    case 'rate_limited':
+      return 'Wait a few seconds, then try again.';
+    case 'not_linked':
+      return 'Run fctl.link_offer, then have the player claim the code in game.';
+    case 'game_paused':
+      return 'The server is paused. Unpause or join the game, then try again.';
+    case 'link_unavailable':
+      return 'Check that RCON is reachable from the daemon.';
+    default:
+      return undefined;
+  }
+}
+
+export function RequestSummary({ entry, showHint = false }: { entry: RequestEntry; showHint?: boolean }) {
   const o = outcome(entry);
+  const hint = showHint && o.tone === 'bad' ? nextStep(o.label) : undefined;
   return (
-    <span className="outcome" role="status">
+    <span className="outcome" role="status" aria-live="polite">
       <span className={`pill ${o.tone}`}>{o.label}</span>
       {o.detail && <code>{o.detail}</code>}
+      {hint && <span className="outcome-hint">{hint}</span>}
     </span>
   );
 }
 
-function clock(ms: number, utc: boolean): string {
-  const d = new Date(ms);
-  if (utc) return `${d.toISOString().slice(11, 19)}Z`;
-  return d.toLocaleTimeString(undefined, {
-    hour: 'numeric',
-    minute: '2-digit',
-    second: '2-digit',
-    timeZoneName: 'short',
-  });
-}
-
 export function Activity({ control }: { control: Control }) {
   const [utc, setUtc] = useState(false);
+  const nowMs = Date.now();
+
   return (
     <section className="panel activity" aria-labelledby="activity-title">
-      <h2 id="activity-title">
-        Activity <span className="muted">requests from this page and game events</span>
-      </h2>
-      {control.activity.length === 0 && <p className="muted">Nothing yet.</p>}
-      <ol className="activity-list">
-        {control.activity.map(e => (
-          <li key={e.key}>
-            <Button className="time" onPress={() => setUtc(u => !u)} aria-label={utc ? 'Show local time' : 'Show UTC'}>
-              {clock(e.at, utc)}
-            </Button>
-            <Entry entry={e} />
-          </li>
-        ))}
-      </ol>
+      <div className="panel-head wrap">
+        <div>
+          <h2 id="activity-title">
+            <PulseIcon />
+            <span>Activity</span>
+          </h2>
+          <p className="panel-sub">Requests from this page and live game events</p>
+        </div>
+        <ZoneToggle utc={utc} onChange={setUtc} />
+      </div>
+      {control.activity.length === 0 ? (
+        <div className="empty-state">
+          <p className="muted">No requests or events yet. Run an action to see live results here.</p>
+        </div>
+      ) : (
+        <ol className="activity-list">
+          {control.activity.map(e => (
+            <li key={e.key} className="activity-item">
+              <TimeButton ms={e.at} utc={utc} onToggleUtc={() => setUtc(u => !u)} nowMs={nowMs} />
+              <Entry entry={e} />
+            </li>
+          ))}
+        </ol>
+      )}
     </section>
   );
 }
@@ -75,8 +98,8 @@ function Entry({ entry }: { entry: ActivityEntry }) {
   if (entry.type === 'request') {
     return (
       <span className="entry">
-        <strong>{entry.action}</strong>
-        {entry.as_player && <span className="muted"> as {entry.as_player}</span>}
+        <strong className="mono">{entry.action}</strong>
+        {entry.as_player && <span className="tag">as {entry.as_player}</span>}
         {entry.args && Object.keys(entry.args).length > 0 && <code className="muted">{brief(entry.args, 80)}</code>}
         <RequestSummary entry={entry} />
       </span>
@@ -87,7 +110,7 @@ function Entry({ entry }: { entry: ActivityEntry }) {
       <span className={`pill ${entry.ok === false ? 'bad' : 'event'}`}>
         {entry.ok === undefined ? 'event' : 'result'}
       </span>
-      <strong>{entry.topic}</strong>
+      <strong className="mono">{entry.topic}</strong>
       {entry.data !== undefined && <code>{brief(entry.data)}</code>}
     </span>
   );

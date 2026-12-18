@@ -1,5 +1,6 @@
 // Form controls for action arguments, built on React Aria so they are accessible without native widgets.
 
+import { useState } from 'react';
 import {
   Button,
   ComboBox,
@@ -18,6 +19,7 @@ import {
   ToggleButton,
   ToggleButtonGroup,
 } from 'react-aria-components';
+import { ChevronDownIcon, EyeIcon, EyeOffIcon } from '../components/ui.tsx';
 import { SIGNAL_TYPES, type FieldSpec, type Position, type SignalValue } from './args.ts';
 
 interface Common {
@@ -51,6 +53,8 @@ export function TextInput({
   maxLength,
   type,
   autoFocus,
+  placeholder,
+  revealable,
 }: Common & {
   value: string;
   onChange: (v: string) => void;
@@ -58,7 +62,12 @@ export function TextInput({
   maxLength?: number;
   type?: 'text' | 'password';
   autoFocus?: boolean;
+  placeholder?: string;
+  revealable?: boolean;
 }) {
+  const [revealed, setRevealed] = useState(false);
+  const inputType = revealable ? (revealed ? 'text' : 'password') : type;
+
   return (
     <TextField
       className="field"
@@ -68,11 +77,35 @@ export function TextInput({
       isInvalid={!!error}
       validationBehavior="aria"
       maxLength={maxLength}
-      type={type}
+      type={inputType}
       autoFocus={autoFocus}
     >
-      <Label>{label}</Label>
-      {multiline ? <TextArea rows={2} /> : <Input />}
+      <Label>
+        {label}
+        {required && (
+          <span className="req" aria-hidden="true">
+            {' '}
+            *
+          </span>
+        )}
+      </Label>
+      {multiline ? (
+        <TextArea rows={2} placeholder={placeholder} />
+      ) : revealable ? (
+        <Group className="input-with-addon">
+          <Input placeholder={placeholder} />
+          <ToggleButton
+            className="input-addon-btn"
+            isSelected={revealed}
+            onChange={setRevealed}
+            aria-label={revealed ? 'Hide secret' : 'Show secret'}
+          >
+            {revealed ? <EyeOffIcon /> : <EyeIcon />}
+          </ToggleButton>
+        </Group>
+      ) : (
+        <Input placeholder={placeholder} />
+      )}
       <Help description={description} error={error} />
     </TextField>
   );
@@ -107,7 +140,15 @@ export function NumberInput({
       validationBehavior="aria"
       formatOptions={integer ? { maximumFractionDigits: 0, useGrouping: false } : { useGrouping: false }}
     >
-      <Label>{label}</Label>
+      <Label>
+        {label}
+        {required && (
+          <span className="req" aria-hidden="true">
+            {' '}
+            *
+          </span>
+        )}
+      </Label>
       <Group className="number">
         <Button slot="decrement">−</Button>
         <Input />
@@ -135,7 +176,12 @@ export function Chips({
     <div className="field" role="group" aria-label={label}>
       <span className="label">
         {label}
-        {required && <span aria-hidden> *</span>}
+        {required && (
+          <span className="req" aria-hidden="true">
+            {' '}
+            *
+          </span>
+        )}
       </span>
       <ToggleButtonGroup
         className="chips"
@@ -181,10 +227,20 @@ export function Choice({
       isInvalid={!!error}
       validationBehavior="aria"
     >
-      <Label>{label}</Label>
+      <Label>
+        {label}
+        {required && (
+          <span className="req" aria-hidden="true">
+            {' '}
+            *
+          </span>
+        )}
+      </Label>
       <Group className="combo">
         <Input />
-        <Button aria-label="Show options">▾</Button>
+        <Button aria-label="Show options">
+          <ChevronDownIcon />
+        </Button>
       </Group>
       <Help description={description} error={error} />
       <Popover className="popover">
@@ -205,8 +261,8 @@ export function Toggle({
   return (
     <div className="field">
       <Switch className="switch" isSelected={value} onChange={onChange}>
-        <span className="track" aria-hidden />
-        {label}
+        <span className="track" aria-hidden="true" />
+        <span>{label}</span>
       </Switch>
       {description && <span className="help">{description}</span>}
     </div>
@@ -242,7 +298,7 @@ export function ArgField({
       return (
         <TextInput
           {...common}
-          description={spec.description ?? `${f.what} name or index`}
+          description={spec.description ?? `Enter a ${f.what} name or numeric index.`}
           value={value as string}
           onChange={onChange}
         />
@@ -251,7 +307,7 @@ export function ArgField({
       return (
         <TextInput
           {...common}
-          description={spec.description ?? 'JSON'}
+          description={spec.description ?? 'Valid JSON value (object, array, string, number, or boolean).'}
           value={value as string}
           onChange={onChange}
           multiline
@@ -289,7 +345,12 @@ export function ArgField({
         <fieldset className="field compound">
           <legend>
             {spec.label}
-            {spec.required && <span aria-hidden> *</span>}
+            {spec.required && (
+              <span className="req" aria-hidden="true">
+                {' '}
+                *
+              </span>
+            )}
           </legend>
           <NumberInput label="x" value={p.x} onChange={x => onChange({ ...p, x })} />
           <NumberInput label="y" value={p.y} onChange={y => onChange({ ...p, y })} />
@@ -304,7 +365,12 @@ export function ArgField({
         <fieldset className="field compound">
           <legend>
             {spec.label}
-            {spec.required && <span aria-hidden> *</span>}
+            {spec.required && (
+              <span className="req" aria-hidden="true">
+                {' '}
+                *
+              </span>
+            )}
           </legend>
           <SignalInputs value={s} onChange={onChange} />
           {spec.description && <span className="help">{spec.description}</span>}

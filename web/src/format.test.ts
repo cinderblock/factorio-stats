@@ -1,5 +1,16 @@
 import { expect, test } from 'bun:test';
-import { ago, amount, duration, prettyName, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_MINUTE } from './format.ts';
+import {
+  ago,
+  amount,
+  duration,
+  formatClock,
+  formatDate,
+  formatDateTime,
+  prettyName,
+  TICKS_PER_DAY,
+  TICKS_PER_HOUR,
+  TICKS_PER_MINUTE,
+} from './format.ts';
 
 test('duration', () => {
   expect(duration(0)).toBe('0s');
@@ -30,4 +41,15 @@ test('amount', () => {
 
 test('prettyName', () => {
   expect(prettyName('iron-gear-wheel')).toBe('Iron gear wheel');
+});
+
+test('formatDate and formatClock', () => {
+  const sample = Date.UTC(2026, 11, 18, 4, 5, 9);
+  expect(formatDate(sample, true)).toBe('2026-12-18');
+  expect(formatDate(sample, false)).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  expect(formatClock(sample, true)).toBe('04:05:09 UTC');
+  expect(formatClock(sample, false)).toMatch(/\d{1,2}:\d{2}:\d{2}\s*(AM|PM)\s+\S+/i);
+  expect(formatDateTime(sample, true, Date.UTC(2026, 11, 18, 9, 0, 0))).toBe('04:05:09 UTC');
+  expect(formatDateTime(sample, true, Date.UTC(2026, 11, 19, 9, 0, 0))).toBe('2026-12-18 04:05:09 UTC');
+  expect(formatDateTime(sample, true, undefined, true)).toBe('2026-12-18 04:05:09 UTC');
 });

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Button } from 'react-aria-components';
+import { PlusIcon, SignalIcon, TrashIcon } from '../components/ui.tsx';
 import { atLeast, type Channel, type Role, type SignalCount } from './api.ts';
 import type { SignalValue } from './args.ts';
 import { NumberInput, SignalInputs } from './fields.tsx';
@@ -18,25 +19,41 @@ export function Channels({ control }: { control: Control }) {
   const { channels, status } = control;
   if (!channels || !status) return null;
   return (
-    <section className="panel" aria-labelledby="channels-title">
-      <h2 id="channels-title">
-        Channels <span className="muted">web combinators, by channel</span>
-      </h2>
-      {channels.length === 0 && (
-        <p className="muted">
-          No channels yet. Place a web combinator in game and give it a channel name; channels whose read role is above
-          yours are hidden.
-        </p>
+    <section className="panel channels" aria-labelledby="channels-title">
+      <div className="panel-head wrap">
+        <div>
+          <h2 id="channels-title">
+            <SignalIcon />
+            <span>Channels</span>
+          </h2>
+          <p className="panel-sub">Web combinators, grouped by channel</p>
+        </div>
+        {channels.length > 0 && (
+          <span className="metric-pill mono">
+            {channels.length} {channels.length === 1 ? 'channel' : 'channels'}
+          </span>
+        )}
+      </div>
+      {channels.length === 0 ? (
+        <div className="empty-state">
+          <p className="muted">
+            No channels visible yet. Place a web combinator in game and assign it a channel name; channels whose read
+            role is above yours stay hidden.
+          </p>
+        </div>
+      ) : (
+        <div className="channel-list">
+          {channels.map(ch => (
+            <ChannelCard key={ch.name} channel={ch} control={control} role={status.principal.role} />
+          ))}
+        </div>
       )}
-      {channels.map(ch => (
-        <ChannelCard key={ch.name} channel={ch} control={control} role={status.principal.role} />
-      ))}
     </section>
   );
 }
 
 function SignalList({ signals, empty }: { signals: SignalCount[]; empty: string }) {
-  if (signals.length === 0) return <p className="muted small">{empty}</p>;
+  if (signals.length === 0) return <p className="muted small empty-signals">{empty}</p>;
   return (
     <table className="signals">
       <tbody>
@@ -44,9 +61,11 @@ function SignalList({ signals, empty }: { signals: SignalCount[]; empty: string 
           .sort((a, b) => a.signal.name.localeCompare(b.signal.name))
           .map(s => (
             <tr key={`${s.signal.type ?? 'item'}/${s.signal.name}/${s.signal.quality ?? 'normal'}`}>
-              <td className="muted small">{s.signal.type ?? 'item'}</td>
-              <td>{signalLabel(s.signal)}</td>
-              <td className="num">{s.count.toLocaleString()}</td>
+              <td className="sig-type">
+                <span className="sig-type-pill">{s.signal.type ?? 'item'}</span>
+              </td>
+              <td className="sig-name mono">{signalLabel(s.signal)}</td>
+              <td className="num mono sig-count">{s.count.toLocaleString()}</td>
             </tr>
           ))}
       </tbody>
@@ -57,28 +76,38 @@ function SignalList({ signals, empty }: { signals: SignalCount[]; empty: string 
 function ChannelCard({ channel, control, role }: { channel: Channel; control: Control; role: Role }) {
   const canWrite = atLeast(role, channel.write_role);
   const [editing, setEditing] = useState(false);
+
   return (
     <div className="channel">
-      <h3>
-        {channel.name}{' '}
-        <span className="muted small">
-          read {channel.read_role} · write {channel.write_role}
-        </span>
-      </h3>
+      <div className="channel-head">
+        <h3 className="mono">{channel.name}</h3>
+        <div className="channel-roles small">
+          <span className="muted">read</span>
+          <span className={`role-badge ${channel.read_role}`}>{channel.read_role}</span>
+          <span className="muted">write</span>
+          <span className={`role-badge ${channel.write_role}`}>{channel.write_role}</span>
+        </div>
+      </div>
       <div className="channel-cols">
-        <div>
-          <h4>From the game</h4>
+        <div className="channel-box in">
+          <h4>
+            <span className="dir-dot in" aria-hidden="true" />
+            From the game
+          </h4>
           <SignalList signals={channel.inputs} empty="No input signals." />
         </div>
-        <div>
-          <h4>To the game</h4>
+        <div className="channel-box out">
+          <h4>
+            <span className="dir-dot out" aria-hidden="true" />
+            To the game
+          </h4>
           {editing ? (
             <OutputsEditor channel={channel} control={control} onDone={() => setEditing(false)} />
           ) : (
             <>
               <SignalList signals={channel.outputs} empty="No output signals." />
               {canWrite && (
-                <Button className="button" onPress={() => setEditing(true)}>
+                <Button className="button subtle" onPress={() => setEditing(true)}>
                   Edit outputs
                 </Button>
               )}
@@ -116,7 +145,7 @@ function OutputsEditor({ channel, control, onDone }: { channel: Channel; control
   const save = async () => {
     const filled = rows.filter(r => r.name.trim());
     if (filled.some(r => !Number.isInteger(r.count) || r.count < INT32_MIN || r.count > INT32_MAX)) {
-      setError('Counts must be whole numbers that fit in 32 bits.');
+      setError('Counts must be whole numbers between −2,147,483,648 and 2,147,483,647. Fix the value and save again.');
       return;
     }
     setError(undefined);
@@ -142,6 +171,9 @@ function OutputsEditor({ channel, control, onDone }: { channel: Channel; control
         void save();
       }}
     >
+      {rows.length === 0 && (
+        <p className="muted small">Saving an empty list clears all output signals on this channel.</p>
+      )}
       {rows.map(r => (
         <fieldset key={r.key} className="signal-row">
           <legend className="sr-only">Signal</legend>
@@ -155,26 +187,34 @@ function OutputsEditor({ channel, control, onDone }: { channel: Channel; control
             onChange={count => change(r.key, { count })}
           />
           <Button
-            className="button"
+            className="button subtle danger icon-text"
             aria-label={`Remove ${r.name || 'signal'}`}
             onPress={() => setRows(rs => rs.filter(x => x.key !== r.key))}
           >
-            Remove
+            <TrashIcon />
+            <span>Remove</span>
           </Button>
         </fieldset>
       ))}
-      {error && <p className="field-error">{error}</p>}
-      <div className="row">
-        <Button className="button" onPress={() => setRows(rs => [...rs, row()])}>
-          Add signal
+      {error && (
+        <p className="field-error" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="form-actions">
+        <Button className="button subtle icon-text" onPress={() => setRows(rs => [...rs, row()])}>
+          <PlusIcon />
+          <span>Add signal</span>
         </Button>
         <Button type="submit" className="button primary" isDisabled={busy}>
           {busy ? 'Saving…' : 'Save outputs'}
         </Button>
-        <Button className="button" onPress={onDone}>
+        <Button className="button subtle" onPress={onDone}>
           Cancel
         </Button>
-        {last && <RequestSummary entry={(control.activity.find(e => e.key === last.key) as RequestEntry) ?? last} />}
+        {last && (
+          <RequestSummary entry={(control.activity.find(e => e.key === last.key) as RequestEntry) ?? last} showHint />
+        )}
       </div>
     </form>
   );
