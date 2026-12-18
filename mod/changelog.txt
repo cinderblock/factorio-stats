@@ -1,0 +1,10 @@
+---------------------------------------------------------------------------------------------------
+Version: 2.0.0
+Date: 2026-12-18
+  Major Features:
+    - First release on the Mod Portal.
+    - Exports production and consumption of every item, fluid, building, kill and pollution source, per
+      surface and quality, plus players, evolution, research and rockets.
+    - Backfills the game's built-in statistics history when added to an existing save.
+    - Records go to files in script-output, or to the server's output when the factorio-stats daemon runs the
+      server.

@@ -1,0 +1,123 @@
+# Push a tag vX.Y.Z (the version in mod/info.json, package.json, Cargo.toml and mod/changelog.txt) to release:
+# a GitHub release with the mod zip and daemon builds (with build provenance), then the mod on the Mod Portal.
+# Running it by hand builds everything and publishes nothing.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  mod:
+    needs: ci
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run package:mod
+      - run: bun scripts/release.ts notes > dist/notes.md
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mod
+          path: dist/*
+          if-no-files-found: error
+
+  web:
+    needs: ci
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run --cwd web build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web
+          path: web/dist
+          if-no-files-found: error
+
+  daemon:
+    needs: web
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - uses: actions/download-artifact@v8
+        with:
+          name: web
+          path: web/dist
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - run: bun scripts/package-daemon.ts ${{ matrix.target }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: daemon-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  github-release:
+    if: github.ref_type == 'tag'
+    needs: [mod, daemon]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            dist/*.zip
+            dist/*.tar.gz
+      - uses: softprops/action-gh-release@v3
+        with:
+          body_path: dist/notes.md
+          fail_on_unmatched_files: true
+          files: |
+            dist/*.zip
+            dist/*.tar.gz
+
+  mod-portal:
+    needs: github-release
+    runs-on: ubuntu-latest
+    # Holds FACTORIO_API_KEY (secret) and FACTORIO_MOD_LICENSE (variable); see scripts/publish-mod.ts.
+    environment: mod-portal
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - uses: actions/download-artifact@v8
+        with:
+          name: mod
+          path: dist
+      - run: bun scripts/publish-mod.ts
+        env:
+          FACTORIO_API_KEY: ${{ secrets.FACTORIO_API_KEY }}
+          FACTORIO_MOD_LICENSE: ${{ vars.FACTORIO_MOD_LICENSE }}

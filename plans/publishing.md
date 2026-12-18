@@ -1,0 +1,48 @@
+# Publishing factorio-stats
+
+## Goal
+
+Release from CI on a version tag: the mod goes to the Factorio Mod Portal, and the mod zip, daemon binaries
+(with the built dashboard) go to a GitHub release with build provenance.
+
+## Decisions already made
+
+- CI route, not manual uploads (user, 2026-12-17: "yes"). Never publish from a CLI (publishing skill).
+- License: AGPL (user, 2026-12-18). Using `AGPL-3.0-or-later`.
+- One version for the whole repo: tag `vX.Y.Z` = `mod/info.json` = `package.json` = Cargo workspace =
+  top of `mod/changelog.txt`.
+
+## Findings
+
+- The portal API can publish a brand-new mod: `POST https://mods.factorio.com/api/v2/mods/init_publish`
+  (scope "ModPortal: Publish Mods"), then POST the zip plus `description`, `category`, `license`,
+  `source_url` to the returned `upload_url`. New versions: `/api/v2/mods/releases/init_upload` (scope
+  "ModPortal: Upload Mods"), then POST `file`. Auth `Authorization: Bearer <key>`, keys from
+  https://factorio.com/profile. Source: https://wiki.factorio.com/Mod_publish_API, /Mod_upload_API.
+- Portal licenses: `default_mit`, `default_gnugplv3`, `default_gnulgplv3`, `default_mozilla2`,
+  `default_apache2`, `default_unlicense`, or `custom_<id>`. AGPL is not a preset, so it needs a custom license
+  made on the portal first.
+- `factorio-stats` is free on the portal (API 404, 2026-12-17).
+- Zip: `<name>_<version>.zip` with one folder inside (any name). `thumbnail.png` ideally 144×144.
+
+## Steps
+
+- [x] LICENSE (AGPL-3.0), license fields in package.json and Cargo.toml.
+- [x] `mod/changelog.txt`, `mod/thumbnail.png` (from `docs/thumbnail.svg`), info.json description.
+- [x] `scripts/package-mod.ts`, `scripts/package-daemon.ts`, `scripts/publish-mod.ts` (CI-only guard),
+      `scripts/release.ts` (version agreement, release notes).
+- [x] `.github/workflows/release.yml` (tag: release + portal; dispatch: build only); `ci.yml` callable and
+      builds the mod zip.
+- [x] Portal copy (`docs/mod-portal.md`), info.json description and thumbnail reviewed by Gemini 4 Neon;
+      its edits applied (Oxford commas, "no in-game UI", measured ms range, axis and contrast on the thumbnail).
+- [x] Local: mod zip and Windows daemon zip build; check, web tests, cargo lib tests, game tests pass.
+- [ ] Push master, then dispatch the release workflow as a dry run (all builds, no publishing).
+- [ ] User: custom AGPL license on the portal → `custom_<id>`.
+- [ ] User: factorio.com API key (Publish Mods + Upload Mods) → `mod-portal` environment secret
+      `FACTORIO_API_KEY`; license id → environment variable `FACTORIO_MOD_LICENSE`.
+- [ ] User: push tag `v2.0.0`.
+
+## Open questions
+
+1. The dashboard's planet images (`web/src/assets/planets/`, since the 2024 initial commit) look like
+   Factorio game art and now ship inside the daemon release archives too. Fine to redistribute?

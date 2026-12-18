@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 144 144">
+  <!-- Source of mod/thumbnail.png (the Mod Portal thumbnail, 144x144). -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#34302c"/>
+      <stop offset="1" stop-color="#1b1917"/>
+    </linearGradient>
+    <linearGradient id="fill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ff9a1f" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#ff9a1f" stop-opacity="0.04"/>
+    </linearGradient>
+  </defs>
+  <rect width="144" height="144" fill="url(#bg)"/>
+  <g stroke="#ffffff" stroke-opacity="0.11" stroke-width="1">
+    <path d="M16 36H124M16 64H124M16 92H124"/>
+    <path d="M43 24V120M70 24V120M97 24V120"/>
+  </g>
+  <path d="M16 24V120H124" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1.5"/>
+  <path d="M16 120V100L29.5 94L43 98L56.5 80L70 84L83.5 62L97 66L110.5 46L124 36V120Z" fill="url(#fill)"/>
+  <path d="M16 110L29.5 112L43 104L56.5 106L70 98L83.5 100L97 86L110.5 88L124 76" fill="none" stroke="#6fd36f"
+        stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M16 100L29.5 94L43 98L56.5 80L70 84L83.5 62L97 66L110.5 46L124 36" fill="none" stroke="#ffad3b"
+        stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="124" cy="36" r="9" fill="#ffad3b" fill-opacity="0.25"/>
+  <circle cx="124" cy="36" r="5" fill="#ffd08a"/>
+</svg>

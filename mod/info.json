@@ -4,7 +4,7 @@
   "title": "Factorio Stats Exporter",
   "author": "cinderblock",
   "homepage": "https://github.com/cinderblock/factorio-stats",
-  "description": "Streams production, evolution, research and player statistics to files in script-output for an external dashboard. Does nothing while the game is paused, and needs no RCON polling.",
+  "description": "Exports live production, evolution, research, and player statistics to the factorio-stats daemon and its browser dashboard, with low UPS impact. Does nothing while the game is paused.",
   "factorio_version": "2.1",
   "dependencies": ["base >= 2.1"]
 }

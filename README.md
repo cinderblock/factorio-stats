@@ -30,8 +30,9 @@ even while the game is paused, and frequent polling visibly lagged the game. v2 
 
 ### 1. Mod
 
-Copy (or symlink) `mod/` into the server's `mods` directory as `factorio-stats`, and enable it in
-`mod-list.json`. Everyone joining must have it too; Factorio offers to sync it. The mod adds no prototypes,
+Install [Factorio Stats Exporter](https://mods.factorio.com/mod/factorio-stats) from the Mod Portal on the
+server. Everyone joining needs it too; Factorio offers to download it when they join. To run unreleased
+changes instead, copy (or symlink) `mod/` into the server's `mods` directory as `factorio-stats`. The mod adds no prototypes,
 so it can be added to and removed from existing saves safely.
 
 Runtime settings (map settings, changeable in game by admins):
@@ -68,6 +69,9 @@ Unless the daemon runs the server, output goes to `script-output/factorio-stats/
 clients.
 
 ### 2. Daemon
+
+Download a build for your platform from [the releases](https://github.com/cinderblock/factorio-stats/releases).
+It includes the dashboard in `web/`: pass `--web-dir web` where the examples below say `web/dist`. Or build it:
 
 ```sh
 cargo build --release
@@ -171,3 +175,19 @@ The game tests use their own temporary data directory and never touch your saves
 about 5 seconds.
 
 The file format between the mod and the daemon is documented in [docs/protocol.md](docs/protocol.md).
+
+## Releasing
+
+Releases come only from CI ([`release.yml`](.github/workflows/release.yml)). Set the version in
+`mod/info.json`, `package.json`, and `Cargo.toml`, add a section for it at the top of `mod/changelog.txt`, and
+push a tag `vX.Y.Z`. The workflow checks that these agree, runs CI, makes a GitHub release with the mod zip
+and daemon builds (with build provenance), and uploads the mod to the Mod Portal. Running the workflow by hand
+builds everything and publishes nothing.
+
+The Mod Portal page's description is [docs/mod-portal.md](docs/mod-portal.md); it is sent with the first
+release only. The thumbnail is drawn in [docs/thumbnail.svg](docs/thumbnail.svg) and exported to
+`mod/thumbnail.png` at 144×144.
+
+## License
+
+[AGPL-3.0-or-later](LICENSE).

@@ -2,6 +2,7 @@
   "name": "factorio-stats",
   "version": "2.0.0",
   "private": true,
+  "license": "AGPL-3.0-or-later",
   "author": "Cameron Tacklind <cameron@tacklind.com> (https://cameron.tacklind.com)",
   "repository": "github:cinderblock/factorio-stats",
   "workspaces": [
@@ -11,10 +12,14 @@
     "dev": "bun run --cwd web dev",
     "build": "bun run --cwd web build && cargo build --release",
     "test": "bun run --cwd web test && cargo test",
-    "check": "prettier --check . && bun run --cwd web typecheck && cargo fmt --all --check && cargo clippy --all-targets -- -D warnings",
+    "check": "prettier --check . && tsc -p tsconfig.json && bun run --cwd web typecheck && cargo fmt --all --check && cargo clippy --all-targets -- -D warnings",
+    "package:mod": "bun scripts/package-mod.ts",
     "format": "prettier --write . && cargo fmt --all"
   },
   "devDependencies": {
-    "prettier": "^3"
+    "@types/bun": "^1.4.5",
+    "fflate": "^0.8.4",
+    "prettier": "^3",
+    "typescript": "^7.1.2"
   }
 }
