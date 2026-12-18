@@ -138,12 +138,14 @@ bun run check    # formatting, types, clippy
 bun run dev      # dashboard dev server on :27181, proxies /api to a daemon on :27180
 
 # Tests against the real game: Lua unit tests in-game, a headless server over RCON, game → files → daemon
-# end to end, and (Windows) a two-peer multiplayer desync test.
+# end to end, the dashboard in a headless browser, and (Windows) a two-peer multiplayer desync test.
+bun run --cwd web e2e:install   # once: Playwright's headless Chromium
+bun run --cwd web build         # the browser test serves this build
 FACTORIO_BIN=/path/to/factorio/bin/x64/factorio cargo test --test factorio
 ```
 
 The game tests use their own temporary data directory and never touch your saves or settings. They take
-about 30 seconds. The desync test starts a real game client on a hidden Windows desktop, so nothing appears on
+about a minute. The desync test starts a real game client on a hidden Windows desktop, so nothing appears on
 screen.
 
 The file format between the mod and the daemon is documented in [docs/protocol.md](docs/protocol.md); web

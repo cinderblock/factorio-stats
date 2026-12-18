@@ -338,6 +338,13 @@ value)`). Every entry point (remote, commands, build events, `on_tick`) now runs
 - Neon overhaul moved React Aria into the Stats view, so the main bundle grew from 289 kB to 498 kB (161 kB gzip),
   just under Vite's 500 kB warning; the Control chunk shrank to 110 kB. Split further if it crosses the limit.
 
+- Browser test in the repo: `web/e2e/control.e2e.ts` (`@playwright/test`, run under node by `bun run e2e`),
+  started by `web_dashboard_in_a_browser` in `daemon/tests/factorio.rs` with the real daemon binary
+  (`CARGO_BIN_EXE_factorio-stats`) and fresh tokens in `FACTORIO_E2E_*`. 18 tests in about 3 s. Playwright pins
+  its own Chromium build: `@playwright/test` 1.66 wanted `chromium_headless_shell-1260`, not the 1259 the
+  scratchpad copy had ("Executable doesn't exist at …chromium_headless_shell-1260…"); `bun run --cwd web e2e:install`.
+  Test files are named `*.e2e.ts` because `bun test` would also pick up `*.spec.ts`.
+
 ## Progress
 
 - [x] Read README, protocol, mod, daemon, tests
@@ -371,10 +378,8 @@ value)`). Every entry point (remote, commands, build events, `on_tick`) now runs
 
 ## Open questions
 
-1. Commit the panel's browser check to the repo? It needs a running server and daemon, so it would be a new
-   `cargo test --test factorio` case that starts both and runs Playwright (under node, as a web devDependency).
-   Recommendation: yes, as a follow-up; about 30 s more test time.
-2. Push `control-layer`? Not pushed; this repo has no rule on pushing.
+None. Answered 2026-12-17: browser check goes in the repo (done), push `control-layer` (yes), and the daemon's
+default port moves off 3000 (done: 27180, Vite dev on 27181).
 
 ## Things not to do
 

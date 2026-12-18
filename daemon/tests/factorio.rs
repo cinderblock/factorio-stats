@@ -557,6 +557,102 @@ async fn daemon_control_end_to_end() {
     ingest.join().unwrap();
 }
 
+/// A child process killed (by its handle) on drop.
+struct KillOnDrop(Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[cfg(windows)]
+fn no_window(command: &mut Command) -> &mut Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW)
+}
+
+#[cfg(not(windows))]
+fn no_window(command: &mut Command) -> &mut Command {
+    command
+}
+
+/// The dashboard in a headless browser (Playwright, `web/e2e`) against the real daemon binary and a headless server.
+/// Needs a dashboard build (`bun run --cwd web build`), Node, and Playwright's Chromium
+/// (`bun run --cwd web e2e:install`).
+#[test]
+fn web_dashboard_in_a_browser() {
+    use factorio_stats::control::{self, auth::Role};
+
+    let Some(bin) = factorio() else { return };
+    let web = repo().join("web");
+    let dist = web.join("dist");
+    assert!(
+        dist.join("index.html").is_file(),
+        "no dashboard build in {}: run `bun run --cwd web build` first",
+        dist.display()
+    );
+    let sandbox = Sandbox::new(bin);
+    let server = sandbox.start_server("server");
+
+    let control_db = sandbox.root.join("control.db");
+    let conn = control::db::open_and_migrate(&control_db).unwrap();
+    let ops = control::auth::create(&conn, "ops", Role::Admin, None).unwrap();
+    let viewer = control::auth::create(&conn, "web", Role::Interact, None).unwrap();
+    drop(conn);
+    let password = sandbox.root.join("rcon-password.txt");
+    fs::write(&password, Server::PASSWORD).unwrap();
+
+    let addr = format!("127.0.0.1:{}", free_port());
+    let daemon_log = sandbox.root.join("daemon.log");
+    let log_file = fs::File::create(&daemon_log).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_factorio-stats"));
+    command
+        .arg("--script-output")
+        .arg(sandbox.script_output())
+        .arg("--db")
+        .arg(sandbox.root.join("stats.db"))
+        .arg("--control-db")
+        .arg(&control_db)
+        .args(["--listen", &addr])
+        .arg("--web-dir")
+        .arg(&dist)
+        .args(["--rcon-addr", &server.rcon])
+        .arg("--rcon-password-file")
+        .arg(&password)
+        .stdin(Stdio::null())
+        .stdout(log_file.try_clone().unwrap())
+        .stderr(log_file);
+    let _daemon = KillOnDrop(no_window(&mut command).spawn().expect("starting the daemon"));
+    let start = Instant::now();
+    while std::net::TcpStream::connect(&addr).is_err() {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "daemon not listening on {addr}:\n{}",
+            fs::read_to_string(&daemon_log).unwrap()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    let mut command = Command::new("bun");
+    command
+        .args(["run", "e2e"])
+        .current_dir(&web)
+        .env("FACTORIO_E2E_BASE", format!("http://{addr}"))
+        .env("FACTORIO_E2E_OPS_TOKEN", &ops)
+        .env("FACTORIO_E2E_WEB_TOKEN", &viewer)
+        .stdin(Stdio::null());
+    let status = no_window(&mut command).status().expect("running `bun run e2e` (is Bun on PATH?)");
+    assert!(
+        status.success(),
+        "browser tests failed ({status}); traces are in web/test-results\ndaemon log:\n{}\nserver log:\n{}",
+        fs::read_to_string(&daemon_log).unwrap(),
+        server.log()
+    );
+}
+
 /// Multiplayer determinism: a server and one real client (on a hidden desktop, so nothing shows on screen) run the
 /// same control workload; then a hash of the control mod's storage is written into the map and a CRC check forced.
 #[cfg(windows)]

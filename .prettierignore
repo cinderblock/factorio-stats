@@ -5,3 +5,4 @@ backend/
 ui/
 bun.lock
 Cargo.lock
+test-results/
