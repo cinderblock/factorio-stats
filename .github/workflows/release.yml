@@ -48,9 +48,11 @@ jobs:
     needs: web
     strategy:
       matrix:
+        # Linux builds link glibc 2.31 (Debian 11, Ubuntu 20.04) through cargo-zigbuild, so they run on older
+        # servers than the runner's. Not musl: process-wrap's thread-death guard needs glibc's tgkill.
         include:
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
-          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, glibc: '.2.31' }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, glibc: '.2.31' }
           - { os: windows-latest, target: x86_64-pc-windows-msvc }
           - { os: macos-latest, target: aarch64-apple-darwin }
     runs-on: ${{ matrix.os }}
@@ -62,15 +64,22 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
-      - if: contains(matrix.target, 'musl')
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - if: matrix.glibc
+        uses: mlugg/setup-zig@v2
+      - if: matrix.glibc
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
       - uses: actions/download-artifact@v8
         with:
           name: web
           path: web/dist
-      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - if: matrix.glibc
+        run: cargo zigbuild --release --locked --target ${{ matrix.target }}${{ matrix.glibc }}
+      - if: '!matrix.glibc'
+        run: cargo build --release --locked --target ${{ matrix.target }}
       - run: bun scripts/package-daemon.ts ${{ matrix.target }}
       - uses: actions/upload-artifact@v7
         with:
