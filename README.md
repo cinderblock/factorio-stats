@@ -65,7 +65,7 @@ cd web && bun install && bun run build && cd ..
   --script-output /opt/factorio/script-output \
   --db /var/lib/factorio-stats/stats.db \
   --web-dir web/dist \
-  --listen 127.0.0.1:3000
+  --listen 127.0.0.1:27180
 ```
 
 It must run on the same machine as the server (or see its `script-output` directory). Every flag also has
@@ -100,15 +100,15 @@ The live stream is server-sent events, so turn off proxy buffering for it:
 
 ```nginx
 location / {
-    proxy_pass http://127.0.0.1:3000;
+    proxy_pass http://127.0.0.1:27180;
 }
 location /api/stream {
-    proxy_pass http://127.0.0.1:3000;
+    proxy_pass http://127.0.0.1:27180;
     proxy_buffering off;
     proxy_read_timeout 1h;
 }
 location /api/control/stream {
-    proxy_pass http://127.0.0.1:3000;
+    proxy_pass http://127.0.0.1:27180;
     proxy_buffering off;
     proxy_read_timeout 1h;
 }
@@ -135,7 +135,7 @@ Requirements: Rust (see `rust-version` in `Cargo.toml`), Bun, and for game tests
 bun install
 bun run test     # web unit tests + daemon tests
 bun run check    # formatting, types, clippy
-bun run dev      # dashboard dev server, proxies /api to a daemon on :3000
+bun run dev      # dashboard dev server on :27181, proxies /api to a daemon on :27180
 
 # Tests against the real game: Lua unit tests in-game, a headless server over RCON, game → files → daemon
 # end to end, and (Windows) a two-peer multiplayer desync test.
