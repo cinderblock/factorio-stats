@@ -36,7 +36,7 @@ Release from CI on a version tag: the mod goes to the Factorio Mod Portal, and t
 - [x] Portal copy (`docs/mod-portal.md`), info.json description and thumbnail reviewed by Gemini 4 Neon;
       its edits applied (Oxford commas, "no in-game UI", measured ms range, axis and contrast on the thumbnail).
 - [x] Local: mod zip and Windows daemon zip build; check, web tests, cargo lib tests, game tests pass.
-- [ ] Push master, then dispatch the release workflow as a dry run (all builds, no publishing).
+- [x] Push master (always OK, per `CLAUDE.md`); dry run dispatched: run 50377769910.
 - [ ] User: custom AGPL license on the portal → `custom_<id>`.
 - [ ] User: factorio.com API key (Publish Mods + Upload Mods) → `mod-portal` environment secret
       `FACTORIO_API_KEY`; license id → environment variable `FACTORIO_MOD_LICENSE`.
@@ -44,5 +44,12 @@ Release from CI on a version tag: the mod goes to the Factorio Mod Portal, and t
 
 ## Open questions
 
-1. The dashboard's planet images (`web/src/assets/planets/`, since the 2024 initial commit) look like
-   Factorio game art and now ship inside the daemon release archives too. Fine to redistribute?
+1. **Planet images.** `web/src/assets/planets/*.png` are the game's `starmap-planet-*.png`, downscaled.
+   Factorio's terms (`data/eula.txt`) allow game art inside mods, but say "Distribution of the original art
+   assets such as models, fonts or textures is not permitted, unless it is necessary to create your own mods"
+   and "You are not allowed to extract assets from our content and distribute those separately". So they
+   must not ship in the daemon archives (and shouldn't be in the repo). User offered an extraction script.
+   Recommendation: the daemon serves them at runtime straight from the server's Factorio install
+   (`data/base/graphics/icons/starmap-planet-nauvis.png`, `data/space-age/graphics/icons/starmap-*.png`),
+   found from `--factorio`, or a `--factorio-data` flag in file mode; nothing copied anywhere. Hold the
+   `v2.0.0` tag until this lands. Awaiting the user's go.
