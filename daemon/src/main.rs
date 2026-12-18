@@ -6,9 +6,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 use factorio_stats::ingest::{Ingestor, Retention};
+use factorio_stats::planets::{self, Planets};
 use factorio_stats::supervise::Supervisor;
 use factorio_stats::tail::Tailer;
 use factorio_stats::tiers::TICKS_PER_HOUR;
@@ -51,6 +52,11 @@ struct Args {
     /// Built dashboard to serve (web/dist).
     #[arg(long, env = "FACTORIO_STATS_WEB_DIR")]
     web_dir: Option<PathBuf>,
+
+    /// Factorio's data directory, for the dashboard's planet pictures. Found next to --factorio or
+    /// --script-output when not given.
+    #[arg(long, env = "FACTORIO_STATS_FACTORIO_DATA")]
+    factorio_data: Option<PathBuf>,
 
     /// How often to check for new files, in milliseconds. With --factorio, records are read as they come.
     #[arg(long, env = "FACTORIO_STATS_POLL_MS", default_value_t = 1000)]
@@ -100,6 +106,7 @@ async fn main() -> Result<()> {
         },
     );
     let state = api::AppState::open(&args.db, args.readers, ingestor.fine())?;
+    let planets = Arc::new(Planets::new(factorio_data(&args)?));
     let input = match (args.script_output, args.factorio) {
         (Some(dir), None) => {
             let root = dir.join("factorio-stats");
@@ -124,7 +131,7 @@ async fn main() -> Result<()> {
     };
     tokio::spawn(api::refresh_statuses(state.hub().clone()));
 
-    let app = api::router(state, args.web_dir);
+    let app = api::router(state, planets, args.web_dir);
     let listener =
         tokio::net::TcpListener::bind(args.listen).await.with_context(|| format!("listening on {}", args.listen))?;
     info!("serving on http://{}", args.listen);
@@ -138,6 +145,28 @@ async fn main() -> Result<()> {
         .await?;
     stop.store(true, Ordering::Relaxed);
     ingest.join().map_err(|_| anyhow::anyhow!("ingest thread panicked"))?
+}
+
+/// Factorio's data directory: as given, or found beside the server or its script-output.
+fn factorio_data(args: &Args) -> Result<Option<PathBuf>> {
+    if let Some(dir) = &args.factorio_data {
+        anyhow::ensure!(
+            planets::is_data_dir(dir),
+            "--factorio-data {}: not Factorio's data directory (no base/info.json)",
+            dir.display()
+        );
+        return Ok(Some(dir.clone()));
+    }
+    let start = args.factorio.as_ref().or(args.script_output.as_ref()).expect("clap requires one");
+    let found = planets::find_data_dir(start);
+    match &found {
+        Some(dir) => info!(data = %dir.display(), "planet pictures from Factorio's data directory"),
+        None => warn!(
+            near = %start.display(),
+            "Factorio's data directory not found, so the dashboard shows no planet pictures; pass --factorio-data"
+        ),
+    }
+    Ok(found)
 }
 
 /// Ctrl+C, or SIGTERM (a service manager stopping the daemon).

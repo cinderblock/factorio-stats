@@ -1,11 +1,6 @@
-import type { GameEvent, World } from '../api.ts';
+import { api, type GameEvent, type World } from '../api.ts';
 import { duration, percent, prettyName } from '../format.ts';
-
-const planetImages = import.meta.glob<string>('../assets/planets/*.png', { eager: true, import: 'default' });
-
-function planetImage(name: string): string | undefined {
-  return planetImages[`../assets/planets/${name}.png`];
-}
+import { useAsync } from '../hooks.ts';
 
 export function Players({ world }: { world: World }) {
   const players = Object.entries(world.players).sort(([an, a], [bn, b]) => {
@@ -60,16 +55,20 @@ export function Players({ world }: { world: World }) {
 
 export function Planets({ world }: { world: World }) {
   const planets = Object.entries(world.evolution).sort(([a], [b]) => a.localeCompare(b));
+  const pictures = useAsync(api.planets, 'planets');
   return (
     <section className="panel">
       <h2>Evolution</h2>
       {planets.length === 0 && <p className="muted">No planets reported yet.</p>}
       <ul className="planets">
         {planets.map(([name, e]) => {
-          const img = planetImage(name);
           return (
             <li key={name}>
-              {img ? <img src={img} alt="" /> : <span className="planet-placeholder" />}
+              {pictures.data?.includes(name) ? (
+                <img src={`/api/planets/${encodeURIComponent(name)}`} alt="" />
+              ) : (
+                <span className="planet-placeholder" />
+              )}
               <div className="planet-body">
                 <div className="planet-head">
                   <strong>{prettyName(name)}</strong>

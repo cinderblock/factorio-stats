@@ -9,6 +9,8 @@ Release from CI on a version tag: the mod goes to the Factorio Mod Portal, and t
 
 - CI route, not manual uploads (user, 2026-12-17: "yes"). Never publish from a CLI (publishing skill).
 - License: AGPL (user, 2026-12-18). Using `AGPL-3.0-or-later`.
+- Planet pictures load from the server's Factorio install at runtime (user, 2026-12-18: "yes, load from
+  factorio server at runtime"); none in the repo or release archives.
 - One version for the whole repo: tag `vX.Y.Z` = `mod/info.json` = `package.json` = Cargo workspace =
   top of `mod/changelog.txt`.
 
@@ -23,10 +25,17 @@ Release from CI on a version tag: the mod goes to the Factorio Mod Portal, and t
   `default_apache2`, `default_unlicense`, or `custom_<id>`. AGPL is not a preset, so it needs a custom license
   made on the portal first.
 - `factorio-stats` is free on the portal (API 404, 2026-12-17).
-- musl builds fail: `error[E0425]: cannot find function `tgkill`in crate`nix::libc`` (process-wrap's
+- musl builds fail: "cannot find function `tgkill` in crate `nix::libc`" (process-wrap's
   thread-death guard; libc declares `tgkill` only for glibc). Linux builds use cargo-zigbuild against glibc
   2.31 instead; the x86_64 binary needs at most `GLIBC_2.30`.
 - GitHub runners sometimes can't reach github.com ("Failed to connect to github.com port 443"); rerun.
+- Factorio's terms (`data/eula.txt`): "Distribution of the original art assets such as models, fonts or
+  textures is not permitted, unless it is necessary to create your own mods". The old
+  `web/src/assets/planets/*.png` were the game's `starmap-planet-*.png`, downscaled.
+- Portal custom license form (https://mods.factorio.com/licenses/add): Name, URL, Description, then
+  checkboxes: Permissions (Commercial Use, Modification, Distribution, Patent Use, Private Use), Conditions
+  (Disclose Source, License and Copyright Notice, Same License, State Changes), Limitations (Hold Liable,
+  Trademark Use). The id is in the edit link on https://mods.factorio.com/licenses.
 - Zip: `<name>_<version>.zip` with one folder inside (any name). `thumbnail.png` ideally 144×144.
 
 ## Steps
@@ -42,19 +51,14 @@ Release from CI on a version tag: the mod goes to the Factorio Mod Portal, and t
 - [x] Local: mod zip and Windows daemon zip build; check, web tests, cargo lib tests, game tests pass.
 - [x] Push master (always OK, per `CLAUDE.md`). Dry run 50379424364 green on `b4cb72e`: all four daemon
       builds, mod zip; Linux tarball keeps the executable bit.
-- [ ] User: custom AGPL license on the portal → `custom_<id>`.
+- [x] Planet pictures: daemon `planets.rs` reads `starmap-*` pictures from the install's `data` dir (found
+      beside `--factorio`/`--script-output`, or `--factorio-data`), scales to 96 px, serves `/api/planets`;
+      repo copies deleted. Checked in headless Chrome against the real 2.1.24 install.
+- [ ] User (step 1 sent): custom AGPL license on the portal → `custom_<id>`.
 - [ ] User: factorio.com API key (Publish Mods + Upload Mods) → `mod-portal` environment secret
       `FACTORIO_API_KEY`; license id → environment variable `FACTORIO_MOD_LICENSE`.
 - [ ] User: push tag `v2.0.0`.
 
 ## Open questions
 
-1. **Planet images.** `web/src/assets/planets/*.png` are the game's `starmap-planet-*.png`, downscaled.
-   Factorio's terms (`data/eula.txt`) allow game art inside mods, but say "Distribution of the original art
-   assets such as models, fonts or textures is not permitted, unless it is necessary to create your own mods"
-   and "You are not allowed to extract assets from our content and distribute those separately". So they
-   must not ship in the daemon archives (and shouldn't be in the repo). User offered an extraction script.
-   Recommendation: the daemon serves them at runtime straight from the server's Factorio install
-   (`data/base/graphics/icons/starmap-planet-nauvis.png`, `data/space-age/graphics/icons/starmap-*.png`),
-   found from `--factorio`, or a `--factorio-data` flag in file mode; nothing copied anywhere. Hold the
-   `v2.0.0` tag until this lands. Awaiting the user's go.
+None.

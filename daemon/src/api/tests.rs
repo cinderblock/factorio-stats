@@ -44,7 +44,11 @@ fn fixture() -> Fixture {
     let records: Vec<_> = lines.iter().map(|l| parse(l).unwrap()).collect();
     ing.apply("w", &records, None).unwrap();
     let state = AppState::open(&path, 2, ing.fine()).unwrap();
-    Fixture { _dir: dir, app: router(state.clone(), None), state, ing }
+    Fixture { _dir: dir, app: router(state.clone(), no_planets(), None), state, ing }
+}
+
+fn no_planets() -> Arc<Planets> {
+    Arc::new(Planets::new(None))
 }
 
 async fn get(app: &Router, uri: &str) -> (StatusCode, HeaderMap, serde_json::Value) {
@@ -267,7 +271,7 @@ async fn serves_the_dashboard_with_cache_headers() {
     std::fs::write(web.join("assets/app-abc123.js"), "console.log(1)").unwrap();
     let path = dir.path().join("t.db");
     drop(crate::db::open_and_migrate(&path).unwrap());
-    let app = router(AppState::open(&path, 1, Default::default()).unwrap(), Some(web));
+    let app = router(AppState::open(&path, 1, Default::default()).unwrap(), no_planets(), Some(web));
 
     let res = app.clone().oneshot(Request::get("/assets/app-abc123.js").body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
@@ -282,6 +286,33 @@ async fn serves_the_dashboard_with_cache_headers() {
     let (status, _, worlds) = get(&app, "/api/worlds").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(worlds, serde_json::json!([]));
+}
+
+#[tokio::test]
+async fn serves_planet_pictures_from_the_game() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = crate::planets::tests::install(dir.path());
+    let path = dir.path().join("t.db");
+    drop(crate::db::open_and_migrate(&path).unwrap());
+    let state = AppState::open(&path, 1, Default::default()).unwrap();
+    let app = router(state.clone(), Arc::new(Planets::new(Some(data))), None);
+
+    let (status, _, names) = get(&app, "/api/planets").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(names, serde_json::json!(["nauvis", "shattered-planet", "vulcanus"]));
+    let res = app.clone().oneshot(Request::get("/api/planets/nauvis").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()[header::CONTENT_TYPE], "image/png");
+    let png = res.into_body().collect().await.unwrap().to_bytes();
+    assert!(png.starts_with(b"\x89PNG"));
+    let (status, _, _) = get(&app, "/api/planets/gleba").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Without the game's files: no planets, and nothing fails.
+    let app = router(state, no_planets(), None);
+    let (status, _, names) = get(&app, "/api/planets").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(names, serde_json::json!([]));
 }
 
 #[test]

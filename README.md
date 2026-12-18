@@ -117,6 +117,10 @@ Under systemd, use `KillMode=mixed` so only the daemon gets SIGTERM and has time
 It must run on the same machine as the server (or see its `script-output` directory). By default it deletes
 output files once read; use `--keep-files` to keep them.
 
+The dashboard's planet pictures come from the server's own Factorio install, because Factorio's terms don't
+allow shipping its art outside a mod. The daemon finds the install's `data` directory next to `--factorio` or
+`--script-output` (it logs where, or that it found none); otherwise pass `--factorio-data /path/to/factorio/data`.
+
 Retention is measured in game time: 1-minute buckets for 7 days, 10-minute buckets for 90 days, hourly
 forever (`--keep-minutes-hours`, `--keep-ten-minutes-hours`).
 

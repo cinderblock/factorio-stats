@@ -161,6 +161,8 @@ export const api = {
     get<Rate[]>(`${w(id)}/rates`, p),
   catalog: (id: string) => get<CatalogEntry[]>(`${w(id)}/catalog`),
   events: (id: string, limit = 50) => get<GameEvent[]>(`${w(id)}/events`, { limit }),
+  /** Planets the daemon has pictures for; it reads them from the server's Factorio install. */
+  planets: () => get<string[]>('/api/planets'),
   evolution: (id: string, p: { surface: string; from?: number; to?: number; points?: number }) =>
     get<EvolutionPoint[]>(`${w(id)}/evolution`, p),
 };

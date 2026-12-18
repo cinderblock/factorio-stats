@@ -36,6 +36,7 @@ use tower_http::services::{ServeDir, ServeFile};
 pub use hub::{Hub, IngestHealth, Snapshot, Status, WorldView, status};
 
 use crate::fine::{self, FineStore};
+use crate::planets::Planets;
 use crate::query::{self, Selection};
 use crate::state::WorldState;
 use crate::tiers::Tier;
@@ -124,7 +125,11 @@ impl IntoResponse for ApiError {
     }
 }
 
-pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
+pub fn router(state: AppState, planets: Arc<Planets>, web_dir: Option<PathBuf>) -> Router {
+    let planets = Router::new()
+        .route("/api/planets", get(list_planets))
+        .route("/api/planets/{name}", get(get_planet))
+        .with_state(planets);
     let api = Router::new()
         .route("/health", get(health))
         .route("/api/worlds", get(list_worlds))
@@ -135,7 +140,8 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
         .route("/api/worlds/{id}/events", get(get_events))
         .route("/api/worlds/{id}/evolution", get(get_evolution))
         .route("/api/stream", get(stream_updates))
-        .with_state(state);
+        .with_state(state)
+        .merge(planets);
     let app = match web_dir {
         Some(dir) => {
             let index = dir.join("index.html");
@@ -158,6 +164,23 @@ async fn static_cache_headers(uri: Uri, mut response: Response) -> Response {
         response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(value));
     }
     response
+}
+
+/// Planets the dashboard has pictures for (see [`crate::planets`]).
+async fn list_planets(State(planets): State<Arc<Planets>>) -> Response {
+    let mut response = Json(planets.names()).into_response();
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    response
+}
+
+async fn get_planet(State(planets): State<Arc<Planets>>, Path(name): Path<String>) -> Result<Response, ApiError> {
+    let png = tokio::task::spawn_blocking(move || planets.png(&name))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .map_err(|e| ApiError::Internal(format!("{e:#}")))?
+        .ok_or(ApiError::NotFound)?;
+    let headers = [(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "public, max-age=86400")];
+    Ok((headers, png).into_response())
 }
 
 #[derive(Debug, Serialize)]

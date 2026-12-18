@@ -4,6 +4,7 @@ pub mod api;
 pub mod db;
 pub mod fine;
 pub mod ingest;
+pub mod planets;
 pub mod protocol;
 pub mod query;
 pub mod rcon;
