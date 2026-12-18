@@ -23,6 +23,10 @@ Release from CI on a version tag: the mod goes to the Factorio Mod Portal, and t
   `default_apache2`, `default_unlicense`, or `custom_<id>`. AGPL is not a preset, so it needs a custom license
   made on the portal first.
 - `factorio-stats` is free on the portal (API 404, 2026-12-17).
+- musl builds fail: `error[E0425]: cannot find function `tgkill`in crate`nix::libc`` (process-wrap's
+  thread-death guard; libc declares `tgkill` only for glibc). Linux builds use cargo-zigbuild against glibc
+  2.31 instead; the x86_64 binary needs at most `GLIBC_2.30`.
+- GitHub runners sometimes can't reach github.com ("Failed to connect to github.com port 443"); rerun.
 - Zip: `<name>_<version>.zip` with one folder inside (any name). `thumbnail.png` ideally 144×144.
 
 ## Steps
@@ -36,7 +40,8 @@ Release from CI on a version tag: the mod goes to the Factorio Mod Portal, and t
 - [x] Portal copy (`docs/mod-portal.md`), info.json description and thumbnail reviewed by Gemini 4 Neon;
       its edits applied (Oxford commas, "no in-game UI", measured ms range, axis and contrast on the thumbnail).
 - [x] Local: mod zip and Windows daemon zip build; check, web tests, cargo lib tests, game tests pass.
-- [x] Push master (always OK, per `CLAUDE.md`); dry run dispatched: run 50377769910.
+- [x] Push master (always OK, per `CLAUDE.md`). Dry run 50379424364 green on `b4cb72e`: all four daemon
+      builds, mod zip; Linux tarball keeps the executable bit.
 - [ ] User: custom AGPL license on the portal → `custom_<id>`.
 - [ ] User: factorio.com API key (Publish Mods + Upload Mods) → `mod-portal` environment secret
       `FACTORIO_API_KEY`; license id → environment variable `FACTORIO_MOD_LICENSE`.
