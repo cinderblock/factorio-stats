@@ -54,9 +54,10 @@ Release from CI on a version tag: the mod goes to the Factorio Mod Portal, and t
 - [x] Planet pictures: daemon `planets.rs` reads `starmap-*` pictures from the install's `data` dir (found
       beside `--factorio`/`--script-output`, or `--factorio-data`), scales to 96 px, serves `/api/planets`;
       repo copies deleted. Checked in headless Chrome against the real 2.1.24 install.
-- [ ] User (step 1 sent): custom AGPL license on the portal → `custom_<id>`.
-- [ ] User: factorio.com API key (Publish Mods + Upload Mods) → `mod-portal` environment secret
-      `FACTORIO_API_KEY`; license id → environment variable `FACTORIO_MOD_LICENSE`.
+- [x] Custom AGPL license on the portal: `custom_6b2653bd11ff341772ba0aae`.
+- [x] GitHub environment `mod-portal`, deployable only from `v*` tags; variable `FACTORIO_MOD_LICENSE` set.
+- [ ] User (step 2 sent): factorio.com API key (Publish Mods + Upload Mods) → `mod-portal` environment secret
+      `FACTORIO_API_KEY`.
 - [ ] User: push tag `v2.0.0`.
 
 ## Open questions
