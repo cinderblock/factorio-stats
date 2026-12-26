@@ -1,8 +1,8 @@
 # Factorio Stats
 
-A live statistics dashboard for a Factorio 2.x server: production and consumption of every item, fluid,
-building, kill and pollution source, per planet and platform, with history going back to before you installed
-it. Also shows players, evolution, research and rockets.
+A live statistics dashboard for a Factorio 2.1 server: production and consumption of every item, fluid,
+building, kill, and pollution source, per planet and platform, with history going back to before you installed
+it. Also shows players, evolution, research, and rockets.
 
 It has three parts:
 
@@ -17,7 +17,7 @@ It has three parts:
 v1 polled the server over RCON every few seconds. Every RCON command is processed as part of a game tick,
 even while the game is paused, and frequent polling visibly lagged the game. v2 turns this around:
 
-- The mod is the only thing that talks to the game. Every game second it reads the statistics and writes
+- The mod runs inside the game. Every game second it reads the statistics and writes
   only the counters that changed, spreading the work evenly over the ticks of that second.
 - While the server is paused (for example `auto_pause` with nobody online) no ticks run, so the mod does
   nothing and adds no load. Nothing is lost: counters are cumulative.
@@ -58,20 +58,20 @@ time per tick compared with the mod disabled, mean (99th percentile of script ti
 | Large: one counter in ten changing every s | 0.45 ms (1.6 ms) | 0.45 ms (2.6 ms) | 0.07 ms      | +0.3 ms          |
 | Extreme: every counter changing every s    | 2.6 ms (8 ms)    | 2.2 ms (8 ms)    | under 0.1 ms | +0.4 ms          |
 
-Measured on one Windows desktop; a tick at 60 UPS has 16.7 ms. The average is about the same either way. The
-difference is in the slowest ticks: writing a file takes 2.5 to 4 ms however little is written, once a second, and
-sending over UDP about 0.35 ms, twice a second. The cost grows with the number of non-zero counters (all are read
+Measured on one Windows desktop; a tick at 60 UPS has 16.7 ms. UDP and files cost about the same on average. The
+difference is in the slowest ticks (see the large load): writing a file takes 2.5 to 4 ms however little is written, once a second, and
+sending over UDP takes about 0.35 ms, twice a second. The cost grows with the number of non-zero counters (all are read
 each cycle) and with how many change (only those are written). Both loads are busier than most real bases. On a
 megabase that is short on UPS, raise the interval (300 = every 5 seconds).
 
-While no daemon is listening, output goes to `script-output/factorio-stats/` in the server's
+While no daemon is listening over UDP, output goes to `script-output/factorio-stats/` in the server's
 [user data directory](https://wiki.factorio.com/User_data_directory). Only the server writes it, never
 clients.
 
 ### 2. Daemon
 
 Download a build for your platform from [the releases](https://github.com/cinderblock/factorio-stats/releases).
-It includes the dashboard in `web/`: pass `--web-dir web` where the examples below say `web/dist`. Or build it:
+It includes the dashboard in `web/`: in the examples below, run `./factorio-stats` with `--web-dir web`. Or build it:
 
 ```sh
 cargo build --release
@@ -90,7 +90,10 @@ Run it on the same machine as the server, as your own user or a service, and poi
   --listen 127.0.0.1:34190
 ```
 
-Every flag also has an environment variable; see `factorio-stats --help`.
+`--script-output` is needed with UDP too, for the files the mod writes while the daemon is away. The daemon needs
+permission to delete files there, and the database's directory must exist. Then open <http://127.0.0.1:34190>.
+
+Most flags also have an environment variable; see `factorio-stats --help`.
 
 **UDP (recommended).** Start the Factorio server with one more argument, using any free port:
 
@@ -99,14 +102,15 @@ Every flag also has an environment variable; see `factorio-stats --help`.
 ```
 
 Give the daemon the same port with `--udp`. Records then come straight from the game, without the few
-milliseconds a file write takes out of one tick every second. The game listens for them only on 127.0.0.1, and the port can't be the one players connect to. If the
-server runs in a container, the daemon must share its network.
+milliseconds a file write takes out of one tick every second. The game opens that port on 127.0.0.1 only, and it can't be
+the port players connect to. If the server runs in a container, the daemon must share its network and see its
+`script-output` directory.
 
 You can start, stop, and update the daemon at any time without touching the server. When it stops, the mod
 notices after about five seconds and writes files, starting with anything the daemon hadn't confirmed. When the
 daemon is back, it reads those and the mod returns to UDP.
 
-**Files only.** Leave out `--udp`, and the server needs no extra argument. The mod writes a file once a second. If
+**Files only.** Leave out `--udp`, and the server needs no extra argument. The mod appends to a file once a second. If
 you pass `--udp` but the server was started without `--enable-lua-udp`, this is what happens too, and the daemon
 says so in its log and in `/health`.
 
