@@ -7,6 +7,7 @@ local output = require('__factorio-stats__.scripts.output')
 local collect = require('__factorio-stats__.scripts.collect')
 local backfill = require('__factorio-stats__.scripts.backfill')
 local json = require('__factorio-stats__.scripts.json')
+local link = require('__factorio-stats__.scripts.link')
 
 local test, eq = harness.test, harness.eq
 
@@ -184,18 +185,95 @@ test('collect: a cycle drains to exactly zero pending tasks', function()
   eq(collect.pending(), queued)
 end)
 
-test('collect: switching sink restarts the session and drops unwritten records', function()
+local function new_link()
+  local sent = {}
+  return link.new({
+    world = 'w',
+    stream = 'ab12',
+    port = 7,
+    send = function(port, data)
+      sent[#sent + 1] = { port = port, data = data }
+    end,
+  }), sent
+end
+
+test('link: batches are numbered, kept until confirmed, and sent again', function()
+  local l, sent = new_link()
+  l:push('{"a":1}\n', 10)
+  l:push('{"a":2}\n', 20)
+  eq(#sent, 2)
+  eq(sent[1].port, 7)
+  local got = lines(sent[2].data)
+  eq(got[1], { type = 'packet', tick = 20, world = 'w', stream = 'ab12', seq = 2, from = 1, part = 1, parts = 1 })
+  eq(got[2], { a = 2 })
+  l:resend(20 + link.RESEND_TICKS - 1)
+  eq(#sent, 3, 'only the first has waited long enough')
+  l:confirm(1)
+  l:confirm(1)
+  l:resend(20 + link.RESEND_TICKS)
+  eq(#sent, 4)
+  local again = lines(sent[4].data)[1]
+  eq({ again.seq, again.from }, { 2, 2 })
+  l:confirm(99)
+  eq({ l.first, l.last, l.waiting }, { 3, 2, 0 })
+end)
+
+test('link: gives up after a while without confirmation, or when too much waits', function()
+  local l = new_link()
+  eq(l:lost(1e6), false, 'nothing is waiting')
+  l:push('x\n', 10)
+  eq(l:lost(9 + link.GIVE_UP_TICKS), false)
+  eq(l:lost(10 + link.GIVE_UP_TICKS), true)
+  l:confirm(1)
+  eq(l:lost(1e6), false)
+  l:push(string.rep('x', link.MAX_WAITING + 1), 1e6)
+  eq(l:lost(1e6), true)
+end)
+
+test('link: a large batch goes in parts that never cut a character', function()
+  local text = string.rep('é', link.MAX_PAYLOAD) .. '\n'
+  local l, sent = new_link()
+  l:push('x' .. text, 1)
+  eq(#sent, 3)
+  local joined = {}
+  for i, s in ipairs(sent) do
+    harness.ok(#s.data <= 65507, 'fits a datagram: ' .. #s.data)
+    local head, rest = s.data:match('^([^\n]*)\n(.*)$')
+    head = helpers.json_to_table(head)
+    eq({ head.part, head.parts }, { i, 3 })
+    harness.ok(rest:byte(1) < 0x80 or rest:byte(1) >= 0xC0, 'starts with a whole character')
+    joined[i] = rest
+  end
+  eq(table.concat(joined) == 'x' .. text, true, 'nothing lost')
+end)
+
+test('link: what is handed to a file keeps its numbers', function()
+  local l = new_link()
+  l:push('{"a":1}\n', 10)
+  l:push('{"a":2}\n', 20)
+  l:confirm(1)
+  eq(l:unconfirmed(), '{"a":2}\n')
+  local got = lines(l:to_file(400))
+  eq({ got[1].type, got[1].seq, got[2].a, got[3].type }, { 'packet', 2, 2, 'packets_end' })
+end)
+
+test('collect: a greeting starts a stream, only when allowed and well formed', function()
   collect.reset()
   collect.start_session({ world = 'unit-test', interval = 3600 })
-  eq(collect.started(), true)
-  eq(collect.set_sink('stdout'), true)
-  eq(collect.sink(), 'stdout')
-  eq(collect.started(), false, 'the next record starts a new session on stdout')
-  eq(collect.pending(), 0)
-  eq(collect.set_sink('stdout'), false, 'already there')
-  eq(collect.set_sink('file'), true)
-  eq(pcall(collect.set_sink, 'carrier-pigeon'), false)
+  collect.session_opts = function()
+    return { world = 'unit-test', interval = 3600 }
+  end
+  for _, junk in ipairs({ '', 'hello', '[]', '{"hello":1}', '{"hello":"not hex"}' }) do
+    collect.receive(7, junk, true)
+  end
+  collect.receive(7, '{"hello":"ab"}', false)
   eq(collect.sink(), 'file')
+  eq(collect.started(), true)
+  collect.receive(7, '{"hello":"ab"}', true)
+  eq(collect.sink(), 'udp')
+  eq(collect.started(), false, 'the next record starts a new session on the stream')
+  collect.receive(7, '{"hello":"cd"}', true)
+  eq(collect.sink(), 'udp')
 end)
 
 script.on_event(defines.events.on_tick, function()

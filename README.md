@@ -6,9 +6,10 @@ it. Also shows players, evolution, research and rockets.
 
 It has three parts:
 
-- **`mod/`**: a Factorio mod that runs on the server and writes statistics to its output or to files.
-- **`daemon/`**: a Rust service that runs the server (or follows the mod's files), stores the statistics in
-  SQLite and serves an API and the dashboard.
+- **`mod/`**: a Factorio mod that runs on the server and sends statistics to the daemon, or writes them to files
+  while the daemon isn't listening.
+- **`daemon/`**: a Rust service next to the server that stores the statistics in SQLite and serves an API and the
+  dashboard.
 - **`web/`**: the dashboard (React).
 
 ## Why a mod and not RCON
@@ -20,8 +21,8 @@ even while the game is paused, and frequent polling visibly lagged the game. v2 
   only the counters that changed, spreading the work evenly over the ticks of that second.
 - While the server is paused (for example `auto_pause` with nobody online) no ticks run, so the mod does
   nothing and adds no load. Nothing is lost: counters are cumulative.
-- The daemon never polls the game. When it runs the server, it reads the records from the server's output
-  and sends only two commands over the whole run (see below). When it follows files, it sends nothing.
+- The daemon never polls the game. Over UDP it only confirms what it has stored; when it follows files, it
+  sends nothing.
 - When the mod is added to an existing save, it **backfills** the game's own built-in history (the data
   behind the in-game production graphs, up to 1000 hours) slowly in the background, so charts start
   long before the mod was installed.
@@ -43,9 +44,8 @@ Runtime settings (map settings, changeable in game by admins):
 | Collection interval (ticks) | 60      | One game second. Work is spread over the interval; only changes are written. |
 | Backfill reads per tick     | 100     | History samples read per tick while backfilling (about 0.5 ms).              |
 
-Admin console command: `/factorio-stats status`, `/factorio-stats backfill` (re-export history),
-`/factorio-stats cycle` (collect now), and `/factorio-stats stdout` or `/factorio-stats file` (where records
-go; the daemon chooses this itself when it runs the server).
+Admin console command: `/factorio-stats status`, `/factorio-stats backfill` (re-export history), and
+`/factorio-stats cycle` (collect now).
 
 #### What it costs the game
 
@@ -53,18 +53,18 @@ Measured with Factorio's own `--benchmark` on synthetic Space Age loads (25 surf
 quality and every fluid, about 38,500 counters; see `ups_cost` in `daemon/tests/factorio.rs`). Extra script
 time per tick compared with the mod disabled, mean (99th percentile of script time):
 
-| Load                                       | 1 s, daemon runs server | 1 s, files    | 1 min, files | Backfill running |
-| ------------------------------------------ | ----------------------- | ------------- | ------------ | ---------------- |
-| Large: one counter in ten changing every s | 0.45 ms (1.5 ms)        | 0.9 ms (5 ms) | 0.05 ms      | +0.3 ms          |
-| Extreme: every counter changing every s    | 2.5 ms (8 ms)           | 2.4 ms (8 ms) | 0.11 ms      | +0.35 ms         |
+| Load                                       | 1 s, UDP         | 1 s, files       | 1 min, files | Backfill running |
+| ------------------------------------------ | ---------------- | ---------------- | ------------ | ---------------- |
+| Large: one counter in ten changing every s | 0.45 ms (1.6 ms) | 0.45 ms (2.6 ms) | 0.07 ms      | +0.3 ms          |
+| Extreme: every counter changing every s    | 2.6 ms (8 ms)    | 2.2 ms (8 ms)    | under 0.1 ms | +0.4 ms          |
 
-Measured on one Windows desktop; a tick at 60 UPS has 16.7 ms. Writing a file costs about 4 ms however
-little is written, so with files the mod writes once a second and that tick is the slowest one; when the
-daemon runs the server, records go to it every 10 ticks for much less. The cost grows with the number of non-zero
-counters (all are read each cycle) and with how many change (only those are written). Both loads are busier
-than most real bases. On a megabase that is short on UPS, raise the interval (300 = every 5 seconds).
+Measured on one Windows desktop; a tick at 60 UPS has 16.7 ms. The average is about the same either way. The
+difference is in the slowest ticks: writing a file takes 2.5 to 4 ms however little is written, once a second, and
+sending over UDP about 0.35 ms, twice a second. The cost grows with the number of non-zero counters (all are read
+each cycle) and with how many change (only those are written). Both loads are busier than most real bases. On a
+megabase that is short on UPS, raise the interval (300 = every 5 seconds).
 
-Unless the daemon runs the server, output goes to `script-output/factorio-stats/` in the server's
+While no daemon is listening, output goes to `script-output/factorio-stats/` in the server's
 [user data directory](https://wiki.factorio.com/User_data_directory). Only the server writes it, never
 clients.
 
@@ -78,54 +78,48 @@ cargo build --release
 cd web && bun install && bun run build && cd ..
 ```
 
-The daemon gets the mod's records in one of two ways. Every flag also has an environment variable; see
-`factorio-stats --help`.
-
-**It runs the server (recommended).** Give it the server executable, and the server's own arguments after
-`--`:
-
-```sh
-./target/release/factorio-stats \
-  --factorio /opt/factorio/bin/x64/factorio \
-  --db /var/lib/factorio-stats/stats.db \
-  --web-dir web/dist \
-  --listen 127.0.0.1:34190 \
-  -- --start-server-load-latest --server-settings /opt/factorio/data/server-settings.json
-```
-
-Records come straight from the server's output as they are written, without files. The server's own log goes
-to the daemon's log. To switch the mod to its output, and to save and stop the server on shutdown, the daemon
-opens RCON on `127.0.0.1` at a free port with a new random password each launch, and sends exactly two
-commands: `/factorio-stats stdout` once the server is up, and `/quit` when the daemon is asked to stop.
-`/quit` saves the map. Don't pass `--rcon-port`, `--rcon-bind`, or `--rcon-password` yourself.
-
-The server is tied to the daemon: if the daemon dies, the operating system ends the server too (a job object
-on Windows, the parent-death signal on Linux), and if the server exits, so does the daemon, with an error.
-Under systemd, use `KillMode=mixed` so only the daemon gets SIGTERM and has time to save; give it a
-`TimeoutStopSec` long enough to save your map.
-
-**It follows files.** If something else runs the server, point the daemon at its `script-output` directory:
+Run it on the same machine as the server, as your own user or a service, and point it at the server's
+`script-output` directory:
 
 ```sh
 ./target/release/factorio-stats \
   --script-output /opt/factorio/script-output \
+  --udp 34196 \
   --db /var/lib/factorio-stats/stats.db \
   --web-dir web/dist \
   --listen 127.0.0.1:34190
 ```
 
-It must run on the same machine as the server (or see its `script-output` directory). By default it deletes
-output files once read; use `--keep-files` to keep them.
+Every flag also has an environment variable; see `factorio-stats --help`.
+
+**UDP (recommended).** Start the Factorio server with one more argument, using any free port:
+
+```sh
+/opt/factorio/bin/x64/factorio --start-server-load-latest --enable-lua-udp 34196
+```
+
+Give the daemon the same port with `--udp`. Records then come straight from the game, without the few
+milliseconds a file write takes out of one tick every second. The game listens for them only on 127.0.0.1, and the port can't be the one players connect to. If the
+server runs in a container, the daemon must share its network.
+
+You can start, stop, and update the daemon at any time without touching the server. When it stops, the mod
+notices after about five seconds and writes files, starting with anything the daemon hadn't confirmed. When the
+daemon is back, it reads those and the mod returns to UDP.
+
+**Files only.** Leave out `--udp`, and the server needs no extra argument. The mod writes a file once a second. If
+you pass `--udp` but the server was started without `--enable-lua-udp`, this is what happens too, and the daemon
+says so in its log and in `/health`.
+
+By default the daemon deletes output files once read; use `--keep-files` to keep them.
 
 The dashboard's planet pictures come from the server's own Factorio install, because Factorio's terms don't
-allow shipping its art outside a mod. The daemon finds the install's `data` directory next to `--factorio` or
-`--script-output` (it logs where, or that it found none); otherwise pass `--factorio-data /path/to/factorio/data`.
+allow shipping its art outside a mod. The daemon finds the install's `data` directory near `--script-output` (it logs where, or that it found none); otherwise pass `--factorio-data /path/to/factorio/data`.
 
 Retention is measured in game time: 1-minute buckets for 7 days, 10-minute buckets for 90 days, hourly
 forever (`--keep-minutes-hours`, `--keep-ten-minutes-hours`).
 
 `GET /health` answers 200 with the number of worlds and open live streams, or 503 while reading the mod's
-output is failing.
+output is failing. A `warning` there is something to fix although records still arrive.
 
 ### 3. Reverse proxy (optional)
 
@@ -149,8 +143,7 @@ location /api/stream {
 - **Rollbacks.** If a server comes back from an older save (a crash recovered from an autosave), the daemon
   sees time go backwards. It discards everything recorded after that point and continues from the reloaded
   state, without double counting.
-- **Daemon downtime.** When the daemon runs the server, they stop and start together. When it follows
-  files, they wait in `script-output` until the daemon catches up. Each batch is applied
+- **Daemon downtime.** Records wait in `script-output` until the daemon catches up. Each batch is applied
   atomically together with its read position, so a crash never applies a record twice.
 - **Caching.** Finished history is served with `Cache-Control: immutable` under a data version that changes
   only on rollbacks or a new backfill, so browsers fetch history once and then only the live edge.

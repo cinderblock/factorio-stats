@@ -79,10 +79,12 @@ end)
 
 script.on_event(defines.events.on_tick, function(event)
   if not flows then
-    -- Process-local, like the sink itself, so it is set again after every load.
-    remote.call('factorio-stats', 'sink', config.sink or 'file')
     build_flows()
     log('factorio-stats-bench: ' .. #flows .. ' changing flows on ' .. #game.surfaces .. ' surfaces')
+  end
+  -- A daemon's part, when measuring UDP: a greeting, then a confirmation for whatever was sent.
+  if config.udp and event.tick % 10 == 0 then
+    remote.call('factorio-stats', 'receive', config.udp, '{"hello":"be","stream":"be","ack":1000000}')
   end
   -- Each flow once per 60 ticks: produce 5, consume 3.
   local slot = event.tick % 60

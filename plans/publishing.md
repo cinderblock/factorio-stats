@@ -38,6 +38,9 @@ Release from CI on a version tag: the mod goes to the Factorio Mod Portal, and t
   Trademark Use). The id is in the edit link on https://mods.factorio.com/licenses.
 - Zip: `<name>_<version>.zip` with one folder inside (any name). `thumbnail.png` ideally 144×144.
 
+- The wrapper (and process-wrap) is gone since the UDP transport, so musl would work now. Not needed: the glibc
+  2.31 builds run on everything current.
+
 ## Steps
 
 - [x] LICENSE (AGPL-3.0), license fields in package.json and Cargo.toml.

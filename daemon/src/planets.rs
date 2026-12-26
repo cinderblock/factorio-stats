@@ -23,9 +23,8 @@ pub fn is_data_dir(dir: &Path) -> bool {
     dir.join("base").join("info.json").is_file()
 }
 
-/// Finds Factorio's `data` directory beside `start` or one of its parents: the server executable
-/// (`bin/x64/factorio`, or `factorio.app/Contents/MacOS/factorio`) or a script-output directory inside the
-/// install.
+/// Finds Factorio's `data` directory beside `start` or one of its parents: a script-output directory inside
+/// the install.
 pub fn find_data_dir(start: &Path) -> Option<PathBuf> {
     let start = std::fs::canonicalize(start).unwrap_or_else(|_| start.to_owned());
     start.ancestors().map(|dir| dir.join("data")).find(|dir| is_data_dir(dir))
@@ -133,11 +132,8 @@ pub(crate) mod tests {
         let data = install(root.path());
         let canonical = |dir: Option<PathBuf>| dir.map(|dir| std::fs::canonicalize(dir).unwrap());
         let expected = canonical(Some(data.clone()));
-        let exe = root.path().join("bin").join("x64").join("factorio");
-        std::fs::write(&exe, "").unwrap();
         let script_output = root.path().join("script-output");
         std::fs::create_dir(&script_output).unwrap();
-        assert_eq!(canonical(find_data_dir(&exe)), expected);
         assert_eq!(canonical(find_data_dir(&script_output)), expected);
         let elsewhere = tempfile::tempdir().unwrap();
         assert_eq!(find_data_dir(elsewhere.path()), None);

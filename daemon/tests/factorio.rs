@@ -6,11 +6,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use factorio_stats::ingest::{Ingestor, Retention};
 use factorio_stats::query::{self, Selection};
 use factorio_stats::tail::Tailer;
 use factorio_stats::tiers::Tier;
+use factorio_stats::transport::Transport;
+use factorio_stats::udp::UdpLink;
 use serde_json::Value;
 
 fn factorio() -> Option<PathBuf> {
@@ -83,17 +86,20 @@ impl Sandbox {
         Sandbox { _dir: dir, root, bin }
     }
 
-    /// Run the game headless with this sandbox's config and mods; returns its stdout. Panics with the log if
-    /// it fails.
-    fn run(&self, args: &[&str]) -> String {
-        let out = Command::new(&self.bin)
+    fn command(&self) -> Command {
+        let mut command = Command::new(&self.bin);
+        command
             .arg("--config")
             .arg(slash(&self.root.join("config.ini")))
             .arg("--mod-directory")
-            .arg(slash(&self.root.join("mods")))
-            .args(args)
-            .output()
-            .expect("running Factorio");
+            .arg(slash(&self.root.join("mods")));
+        command
+    }
+
+    /// Run the game headless with this sandbox's config and mods; returns its stdout. Panics with the log if
+    /// it fails.
+    fn run(&self, args: &[&str]) -> String {
+        let out = self.command().args(args).output().expect("running Factorio");
         let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
         assert!(out.status.success(), "factorio {args:?} failed ({}):\n{stdout}", out.status);
         stdout
@@ -231,6 +237,51 @@ fn game_to_daemon() {
     assert!(per_minute[..4].iter().all(|v| (v - 600.0).abs() < 600.0 * 0.05), "steady 600/min: {per_minute:?}");
 }
 
+/// Configure the benchmark mod: one in `sparse` of its counters changes every second.
+/// With `udp`, the mod itself plays the daemon that listens on that port.
+fn write_load(sandbox: &Sandbox, enabled: bool, interval: u32, sparse: u32, udp: Option<u16>) {
+    let udp = udp.map_or("nil".to_owned(), |port| port.to_string());
+    fs::write(
+        sandbox.root.join("mods/factorio-stats-bench/config.lua"),
+        format!("return {{ enabled = {enabled}, interval = {interval}, sparse = {sparse}, udp = {udp} }}\n"),
+    )
+    .unwrap();
+}
+
+fn free_port() -> u16 {
+    std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+/// Counts the datagrams that reach a port until stopped.
+struct Counter {
+    port: u16,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: std::thread::JoinHandle<usize>,
+}
+
+impl Counter {
+    fn start() -> Counter {
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+        let port = socket.local_addr().unwrap().port();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = stop.clone();
+        let thread = std::thread::spawn(move || {
+            let (mut buf, mut count) = (vec![0; 1 << 16], 0);
+            while !flag.load(std::sync::atomic::Ordering::Relaxed) {
+                count += usize::from(socket.recv(&mut buf).is_ok());
+            }
+            count
+        });
+        Counter { port, stop, thread }
+    }
+
+    fn finish(self) -> usize {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.thread.join().unwrap()
+    }
+}
+
 /// Per-tick timings from `--benchmark-verbose all`, in milliseconds: (whole update, script update).
 fn benchmark_ticks(stdout: &str) -> Vec<(f64, f64)> {
     let mut lines = stdout.lines().skip_while(|l| !l.starts_with("tick,"));
@@ -256,7 +307,7 @@ fn mean_and_p99(mut v: Vec<f64>) -> (f64, f64) {
 /// (tests/factorio/factorio-stats-bench): every item at every quality and every fluid on 25 surfaces, about
 /// 38,500 counters, all changing every second ("extreme", far beyond a real base) or one in ten ("large").
 /// Prints per-tick script time with the exporter off, at a one-minute interval, and at one second (writing
-/// files, or printing to stdout as when the daemon runs the server), before and during a backfill. A
+/// files, or sending to a daemon over UDP), before and during a backfill. A
 /// measurement, not a check:
 ///
 /// `FACTORIO_BIN=... cargo test --release --test factorio ups_cost -- --ignored --nocapture`
@@ -269,21 +320,21 @@ fn ups_cost() {
     println!("load, exporter | collecting: script ms (p99), whole ms | backfilling: script ms (p99), whole ms");
     let loads = [("extreme", 1), ("large", 10)];
     let exporters = [
-        ("off", false, 3600, "file"),
-        ("1 min", true, 3600, "file"),
-        ("1 s", true, 60, "file"),
-        ("1 s, stdout", true, 60, "stdout"),
+        ("off", false, 3600, false),
+        ("1 min", true, 3600, false),
+        ("1 s", true, 60, false),
+        ("1 s, UDP", true, 60, true),
     ];
-    for ((load, sparse), (exporter, enabled, interval, sink)) in loads.iter().flat_map(|l| exporters.map(|e| (*l, e))) {
+    for ((load, sparse), (exporter, enabled, interval, udp)) in loads.iter().flat_map(|l| exporters.map(|e| (*l, e))) {
         let sandbox = Sandbox::with(bin.clone(), "factorio-stats-bench", true);
-        fs::write(
-            sandbox.root.join("mods/factorio-stats-bench/config.lua"),
-            format!("return {{ enabled = {enabled}, interval = {interval}, sparse = {sparse}, sink = '{sink}' }}\n"),
-        )
-        .unwrap();
+        // Benchmarks don't take in messages, so the benchmark mod passes them on; what the exporter sends is real.
+        let counter = udp.then(Counter::start);
+        write_load(&sandbox, enabled, interval, sparse, counter.as_ref().map(|c| c.port));
         let save = slash(&sandbox.root.join("bench.zip"));
         sandbox.run(&["--create", &save]);
         let stdout = sandbox.run(&[
+            "--enable-lua-udp",
+            &free_port().to_string(),
             "--benchmark",
             &save,
             "--benchmark-ticks",
@@ -293,6 +344,11 @@ fn ups_cost() {
             "--benchmark-verbose",
             "all",
         ]);
+        if let Some(counter) = counter {
+            let count = counter.finish();
+            assert!(count > 100, "only {count} datagrams arrived");
+            assert!(!sandbox.script_output().join("factorio-stats").exists(), "nothing went to files");
+        }
         let ticks = benchmark_ticks(&stdout);
         assert_eq!(ticks.len(), backfilling.end, "one line per tick");
         let summary = |range: std::ops::Range<usize>| {
@@ -305,63 +361,147 @@ fn ups_cost() {
     }
 }
 
-/// The daemon runs a real dedicated server: records arrive over standard output (none reach files), the
-/// world advances live, and shutting down saves the map and stops the server.
-#[test]
-fn supervised_server() {
-    use factorio_stats::supervise::Supervisor;
-    use factorio_stats::transport::Transport;
-    use std::time::{Duration, Instant};
+/// A real dedicated server under the "large" benchmark load, stopped when dropped.
+struct Server {
+    child: std::process::Child,
+    sandbox: Sandbox,
+}
 
-    let Some(bin) = factorio() else { return };
-    let sandbox = Sandbox::new(bin.clone());
-    let save = slash(&sandbox.root.join("supervised.zip"));
-    sandbox.run(&["--create", &save]);
-    let mut settings: Value = serde_json::from_str(
-        &fs::read_to_string(bin.parent().unwrap().join("../../data/server-settings.example.json")).unwrap(),
-    )
-    .unwrap();
-    settings["auto_pause"] = false.into();
-    settings["visibility"] = serde_json::json!({ "public": false, "lan": false });
-    settings["require_user_verification"] = false.into();
-    let settings_path = sandbox.root.join("server-settings.json");
-    fs::write(&settings_path, settings.to_string()).unwrap();
-    let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let args: Vec<String> = [
-        "--config",
-        &slash(&sandbox.root.join("config.ini")),
-        "--mod-directory",
-        &slash(&sandbox.root.join("mods")),
-        "--start-server",
-        &save,
-        "--server-settings",
-        &slash(&settings_path),
-        "--port",
-        &port.to_string(),
-    ]
-    .map(str::to_owned)
-    .to_vec();
-
-    let db = sandbox.root.join("stats.db");
-    let mut ing = Ingestor::new(factorio_stats::db::open_and_migrate(&db).unwrap(), Retention::default());
-    let mut server = Supervisor::spawn(&bin, &args).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(120);
-    let world = loop {
-        assert!(Instant::now() < deadline, "no live records from the supervised server");
-        let changed = server.poll(&mut ing, Duration::from_millis(200)).unwrap();
-        if let Some(world) = changed.first()
-            && ing.state(world).unwrap().last_tick >= 300
-        {
-            break world.clone();
+impl Server {
+    fn start(bin: PathBuf, lua_udp: Option<u16>) -> Server {
+        let sandbox = Sandbox::with(bin.clone(), "factorio-stats-bench", true);
+        write_load(&sandbox, true, 60, 10, None);
+        let save = slash(&sandbox.root.join("server.zip"));
+        sandbox.run(&["--create", &save]);
+        let mut settings: Value = serde_json::from_str(
+            &fs::read_to_string(bin.parent().unwrap().join("../../data/server-settings.example.json")).unwrap(),
+        )
+        .unwrap();
+        settings["auto_pause"] = false.into();
+        settings["visibility"] = serde_json::json!({ "public": false, "lan": false });
+        settings["require_user_verification"] = false.into();
+        let settings_path = sandbox.root.join("server-settings.json");
+        fs::write(&settings_path, settings.to_string()).unwrap();
+        let mut command = sandbox.command();
+        command.args(["--start-server", &save, "--server-settings", &slash(&settings_path)]);
+        command.args(["--bind", "127.0.0.1", "--port", &free_port().to_string()]);
+        if let Some(port) = lua_udp {
+            command.args(["--enable-lua-udp", &port.to_string()]);
         }
-    };
-    server.shutdown(&mut ing).unwrap();
+        let child = command.stdout(std::process::Stdio::null()).spawn().expect("starting the server");
+        Server { child, sandbox }
+    }
 
-    let state = ing.state(&world).unwrap().clone();
-    assert!(state.last_seen.is_some(), "records are live");
-    assert_eq!(state.session.as_ref().unwrap().interval, 1800, "the test mod's default interval");
-    let files = sandbox.script_output().join("factorio-stats");
-    assert!(!files.exists(), "nothing was written to files: {:?}", fs::read_dir(&files).map(|d| d.count()));
-    let log = fs::read_to_string(sandbox.root.join("data/factorio-current.log")).unwrap();
-    assert!(log.contains("Saving map as"), "quitting saved the map");
+    fn ingestor(&self) -> Ingestor {
+        let db = self.sandbox.root.join("stats.db");
+        Ingestor::new(factorio_stats::db::open_and_migrate(&db).unwrap(), Retention::default())
+    }
+
+    fn link(&self, port: u16) -> UdpLink {
+        UdpLink::open(port, Tailer { root: self.files(), delete_consumed: true }).unwrap()
+    }
+
+    fn files(&self) -> PathBuf {
+        self.sandbox.script_output().join("factorio-stats")
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Poll until `done`, which gets every world that changed. Panics after a minute and a half.
+fn poll_until(link: &mut UdpLink, ing: &mut Ingestor, what: &str, mut done: impl FnMut(&mut Ingestor, &str) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        for world in link.poll(ing, Duration::from_millis(200)).unwrap() {
+            if done(ing, &world) {
+                return;
+            }
+        }
+    }
+}
+
+/// Every counter minus everything recorded for it. Constant unless amounts are lost or counted twice.
+fn unaccounted(ing: &Ingestor) -> std::collections::BTreeMap<i64, (i64, i64)> {
+    let mut stmt = ing
+        .connection()
+        .prepare(
+            "SELECT c.series, c.input - coalesce(sum(f.input), 0), c.output - coalesce(sum(f.output), 0)
+             FROM counters c LEFT JOIN flow f ON f.series = c.series AND f.res = ?1 GROUP BY c.series",
+        )
+        .unwrap();
+    stmt.query_map([Tier::H1.ticks() as i64], |r| {
+        Ok((r.get(0)?, (r.get::<_, f64>(1)?.round() as i64, r.get::<_, f64>(2)?.round() as i64)))
+    })
+    .unwrap()
+    .map(Result::unwrap)
+    .collect()
+}
+
+/// A daemon receives a real server's records over UDP, dies, and is replaced: the game carries on in files
+/// meanwhile, and nothing is lost or counted twice across either change.
+#[test]
+fn live_over_udp() {
+    let Some(bin) = factorio() else { return };
+    let port = free_port();
+    let server = Server::start(bin, Some(port));
+
+    let mut ing = server.ingestor();
+    let mut link = server.link(port);
+    let mut world = String::new();
+    // Past the first cycle, which only sets baselines, and into the backfill.
+    poll_until(&mut link, &mut ing, "records over UDP", |ing, w| {
+        world = w.to_owned();
+        ing.state(w).unwrap().last_tick >= 900
+    });
+    assert!(!server.files().exists(), "a daemon that was listening from the start gets everything over UDP");
+    let first = ing.cursor(&world).unwrap().expect("a stream");
+    let baseline = unaccounted(&ing);
+    assert!(baseline.len() > 30_000, "{} counters", baseline.len());
+
+    // The daemon dies; after a few seconds the mod gives up on it.
+    drop((link, ing));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let session_file = |f: &fs::DirEntry| f.file_name().to_string_lossy().ends_with("-0001.jsonl");
+    while !fs::read_dir(server.files().join(&world)).is_ok_and(|d| d.flatten().any(|f| session_file(&f))) {
+        assert!(Instant::now() < deadline, "the game did not go back to files");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_secs(3));
+
+    let mut ing = server.ingestor();
+    let mut link = server.link(port);
+    let mut resumed = None;
+    poll_until(&mut link, &mut ing, "a new stream after the restart", |ing, w| {
+        let tick = ing.state(w).unwrap().last_tick;
+        if resumed.is_none() && ing.cursor(w).unwrap().is_some_and(|c| c.stream != first.stream) {
+            resumed = Some(tick);
+        }
+        resumed.is_some_and(|t| tick >= t + 180)
+    });
+    assert_eq!(link.warning(), None);
+    let after = unaccounted(&ing);
+    let wrong: Vec<_> = baseline.iter().filter(|(s, v)| after.get(s) != Some(v)).take(5).collect();
+    assert!(wrong.is_empty(), "amounts lost or counted twice: {wrong:?}");
+    assert!(ing.state(&world).unwrap().backfill.as_ref().is_some_and(|b| b.records > 0), "backfill came too");
+}
+
+/// Without the launch flag the game ignores UDP silently: records keep coming from files, with a warning.
+#[test]
+fn udp_without_the_launch_flag() {
+    let Some(bin) = factorio() else { return };
+    let server = Server::start(bin, None);
+    let mut ing = server.ingestor();
+    let mut link = server.link(free_port());
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while link.warning().is_none() {
+        assert!(Instant::now() < deadline, "no warning");
+        link.poll(&mut ing, Duration::from_millis(500)).unwrap();
+    }
+    assert!(link.warning().unwrap().contains("--enable-lua-udp"));
 }

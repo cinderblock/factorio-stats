@@ -92,6 +92,8 @@ pub struct IngestHealth {
     pub last_ok: Option<i64>,
     /// Set while the most recent poll failed.
     pub error: Option<String>,
+    /// Something to fix although records still arrive.
+    pub warning: Option<String>,
 }
 
 #[derive(Clone)]
@@ -169,9 +171,9 @@ impl Hub {
         self.inner.updates.receiver_count()
     }
 
-    pub fn ingest_ok(&self) {
+    pub fn ingest_ok(&self, warning: Option<String>) {
         *self.inner.ingest.lock().unwrap_or_else(PoisonError::into_inner) =
-            IngestHealth { last_ok: Some(now_ms()), error: None };
+            IngestHealth { last_ok: Some(now_ms()), error: None, warning };
     }
 
     pub fn ingest_failed(&self, error: String) {

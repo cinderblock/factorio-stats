@@ -4,8 +4,8 @@ This mod is the part that runs in the game; it has no in-game UI of its own. It 
 
 ## Low UPS impact
 
-- No RCON polling. The mod reads the flow statistics every game second and writes only the counters that changed, to the server's output or to script-output.
-- Its work is spread across ticks. On a busy test base, it adds 0.45–0.9 ms per tick (a tick at 60 UPS has 16.7 ms).
+- No RCON polling. The mod reads the flow statistics every game second and writes only the counters that changed, straight to the daemon over UDP or to files in script-output.
+- Its work is spread across ticks. On a busy test base, it adds about 0.5 ms per tick (a tick at 60 UPS has 16.7 ms).
 - While the game is paused, it does nothing.
 
 ## History from before you installed it

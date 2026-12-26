@@ -13,6 +13,22 @@ pub const PROTOCOL: u32 = 1;
 /// `{ quality: { prototype name: cumulative count } }`
 pub type Counts = BTreeMap<String, BTreeMap<String, f64>>;
 
+/// The header of a batch of records sent over UDP. In a file it comes before a batch that was sent but not
+/// confirmed, which may therefore be stored already.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Packet {
+    pub tick: u64,
+    pub world: String,
+    pub stream: String,
+    /// The batch's number in its stream, from 1.
+    pub seq: u64,
+    /// The oldest batch not yet confirmed when this was sent.
+    pub from: u64,
+    /// Which piece of the batch follows, from 1.
+    pub part: u32,
+    pub parts: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Record {
@@ -81,6 +97,11 @@ pub enum Record {
         tick: u64,
         id: u32,
     },
+    Packet(Packet),
+    /// In a file: the records after this belong to no batch.
+    PacketsEnd {
+        tick: u64,
+    },
     /// A record type from a newer mod. Skipped, not an error.
     #[serde(other)]
     Unknown,
@@ -103,6 +124,8 @@ impl Record {
             Record::Session(s) => s.tick,
             Record::Flow(f) => f.tick,
             Record::Backfill(b) => b.tick,
+            Record::Packet(p) => p.tick,
+            Record::PacketsEnd { tick } => *tick,
             Record::Unknown => return None,
         })
     }

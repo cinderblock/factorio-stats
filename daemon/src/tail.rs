@@ -140,7 +140,8 @@ impl Tailer {
     }
 }
 
-fn parse_lines(file: &str, lines: &[String]) -> Vec<Record> {
+/// Parse records, skipping unknown ones and, with a warning, unreadable ones from `file`.
+pub(crate) fn parse_lines(file: &str, lines: &[String]) -> Vec<Record> {
     lines
         .iter()
         .filter_map(|line| match protocol::parse(line) {

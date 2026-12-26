@@ -3,9 +3,11 @@ local backfill = require('scripts.backfill')
 local kinds = require('scripts.kinds')
 
 local BACKFILL_DELAY = kinds.precisions[1].span + 1
--- Nothing is written for this long after each load, so a daemon that runs the server can switch output to
--- stdout (over RCON, as soon as the server is up) before anything reaches a file.
+-- No file is written for this long after each load, so a daemon that is already listening gets everything
+-- over UDP.
 local STARTUP_HOLD_TICKS = 60
+-- How often to look for messages from a daemon. Each look costs about 0.0025 ms.
+local RECEIVE_TICKS = 5
 -- First tick this process ran. Process-local, like the output state.
 local first_tick
 
@@ -62,8 +64,11 @@ end
 script.on_event(defines.events.on_tick, function(event)
   first_tick = first_tick or event.tick
   -- Before the enabled check, so records from just before a pause are still written.
-  if event.tick % collect.flush_ticks() == 0 and event.tick - first_tick >= STARTUP_HOLD_TICKS then
+  if collect.flush_due(event.tick, event.tick - first_tick < STARTUP_HOLD_TICKS) then
     collect.flush()
+  end
+  if event.tick % RECEIVE_TICKS == 0 then
+    collect.poll_daemon()
   end
   local c = cfg()
   if not enabled() then
@@ -87,6 +92,13 @@ script.on_event(defines.events.on_tick, function(event)
     end
   end
   backfill.step(c.backfill_budget)
+end)
+
+script.on_event(defines.events.on_udp_packet_received, function(event)
+  -- In multiplayer, only what reached the server itself (0), never a player's own game.
+  if event.player_index == 0 or not game.is_multiplayer() then
+    collect.receive(event.source_port, event.payload, enabled())
+  end
 end)
 
 local function emit_event(record)
@@ -166,8 +178,10 @@ remote.add_interface('factorio-stats', {
   end,
   -- Write buffered records now instead of within the next few ticks.
   flush = collect.flush,
-  -- Where records go, 'file' or 'stdout'; the same as the stdout and file subcommands.
-  sink = collect.set_sink,
+  -- Handle a daemon's message as if it had come over UDP; benchmarks, for one, take in no packets.
+  receive = function(port, payload)
+    collect.receive(port, payload, enabled())
+  end,
   cycle = queue_cycle,
 })
 
@@ -195,16 +209,13 @@ commands.add_command('factorio-stats', { 'factorio-stats.command-help' }, functi
       s.interval,
       s.pending,
       s.backfill and 'running' or 'idle',
+      s.sink == 'udp' and 'the daemon' or 'files',
     })
   elseif sub == 'backfill' then
     reply({ 'factorio-stats.backfill-started', backfill.start() })
   elseif sub == 'cycle' then
     queue_cycle()
     reply({ 'factorio-stats.cycle-queued' })
-  elseif sub == 'stdout' or sub == 'file' then
-    -- Sent by a daemon that runs this server and reads its standard output.
-    collect.set_sink(sub)
-    reply({ 'factorio-stats.sink', sub })
   else
     reply({ 'factorio-stats.unknown-subcommand', sub })
   end

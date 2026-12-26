@@ -3,11 +3,13 @@
 -- counters are emitted.
 --
 -- All state here is process-local on purpose (see output.lua). On every load the first records of a session
--- are full snapshots, which is how the daemon detects restarts and save rollbacks.
+-- are full snapshots, which is how the daemon detects restarts and save rollbacks. Nothing here may write to
+-- `storage` or the game: whether a stream is running can differ between the server and the players.
 
 local counts = require('scripts.counts')
 local kinds = require('scripts.kinds')
 local json = require('scripts.json')
+local link = require('scripts.link')
 local output = require('scripts.output')
 
 local collect = {}
@@ -29,64 +31,123 @@ function collect.reset()
 end
 collect.reset()
 
--- Where records go. 'file': script-output/factorio-stats, the default. 'stdout': printed, each line prefixed
--- with STDOUT_PREFIX and the world id, for a daemon that runs the server and reads its output. Process-local
--- on purpose: the daemon asks for stdout every time it starts the server, and nothing else ever sees it.
-local sink = 'file'
-collect.STDOUT_PREFIX = 'factorio-stats '
+-- The UDP stream to a daemon that is listening, or nil while records go to files. Process-local like
+-- everything here: the daemon's next message after a load starts a new stream.
+local stream
+
+--- Only the server reads and writes in multiplayer (player index 0). In single player the local game does.
+local function server()
+  return game.is_multiplayer() and 0 or nil
+end
 
 local writers = {
   file = function(path, data)
-    -- In multiplayer only the server writes (player index 0). In single player the local game is the "server".
-    helpers.write_file(path, data, true, game.is_multiplayer() and 0 or nil)
+    helpers.write_file(path, data, true, server())
   end,
-  stdout = function(_, data)
-    -- One print for everything buffered; drop the final newline print adds back.
-    print(data:sub(1, -2))
+  udp = function(_, data)
+    stream:push(data, game.tick)
   end,
 }
 
--- How often buffered records are written, per sink. A helpers.write_file call costs milliseconds however little
--- it writes (it opens and closes the file; measured about 4 ms on Windows), and the daemon looks for new
--- files once a second anyway. A print to the daemon's pipe is cheap, so records can leave sooner.
-local FLUSH_TICKS = { file = 60, stdout = 10 }
+-- How often buffered records are written, per sink. Neither call's cost depends much on how much it writes
+-- (measured on Windows: 2.6 to 4 ms for a file, 0.35 ms for a datagram), so records are collected first.
+local FLUSH_TICKS = { file = 60, udp = 30 }
 
---- Ticks between writes of buffered records for the current sink.
---- @return integer
-function collect.flush_ticks()
-  return FLUSH_TICKS[sink]
+--- Where records go: 'file' (script-output/factorio-stats, whenever no daemon is listening) or 'udp'.
+function collect.sink()
+  return stream and 'udp' or 'file'
+end
+
+--- Whether to write buffered records this tick. `hold` keeps them out of files, not off a stream.
+--- @param tick integer
+--- @param hold boolean
+--- @return boolean
+function collect.flush_due(tick, hold)
+  if not stream and hold then
+    return false
+  end
+  return tick % FLUSH_TICKS[collect.sink()] == 0
+    -- A full datagram gains nothing by waiting.
+    or (stream ~= nil and state.out ~= nil and state.out.buffered >= link.MAX_PAYLOAD)
 end
 
 function collect.started()
   return state.out ~= nil
 end
 
---- Write out buffered records.
+--- Write out buffered records, and look after the stream.
 function collect.flush()
   if state.out then
     state.out:flush()
   end
+  if not stream then
+    return
+  end
+  stream:resend(game.tick)
+  if stream:lost(game.tick) then
+    -- Continue in files, so a daemon that is restarting misses nothing. What it has not confirmed goes first,
+    -- in a file of its own that sorts before the new session's; then a new session, so the files make sense
+    -- without the stream.
+    local path = string.format('%s/%s/%012d-0000.jsonl', output.ROOT, stream.world, game.tick)
+    local data = stream:to_file(game.tick)
+    log('factorio-stats: the daemon stopped answering; writing to files')
+    stream = nil
+    writers.file(path, data)
+    collect.reset()
+  end
 end
 
---- Switch where records go ('file' or 'stdout'). Records not yet written are dropped and a new session (full
---- snapshots, which restate every counter) starts on the new sink, so a reader of only the new sink gets a
---- complete stream and nothing is split between the two.
---- @param name string
---- @return boolean switched
-function collect.set_sink(name)
-  if not writers[name] then
-    error('unknown sink ' .. tostring(name))
+--- Start a stream with a new session (full snapshots, which restate every counter). Records not yet written or
+--- confirmed go ahead of it. The next emit or tick starts the session.
+local function start_stream(id, port)
+  local waiting = stream and stream:unconfirmed() or ''
+  if state.out then
+    waiting = waiting .. state.out:take()
   end
-  if name == sink then
-    return false
+  stream = link.new({
+    send = function(to, data)
+      helpers.send_udp(to, data, server())
+    end,
+    world = collect.session_opts().world,
+    stream = id,
+    port = port,
+  })
+  if waiting ~= '' then
+    stream:push(waiting, game.tick)
   end
-  sink = name
   collect.reset()
-  return true
+  log('factorio-stats: a daemon is listening on UDP port ' .. port)
 end
 
-function collect.sink()
-  return sink
+--- Ask the game for messages from a daemon; they arrive as events in a later tick. Does nothing unless the
+--- game was started with --enable-lua-udp.
+function collect.poll_daemon()
+  helpers.recv_udp(server())
+end
+
+--- Handle a message from a daemon: a greeting, a confirmation, or a request to start over.
+--- @param port integer
+--- @param payload string
+--- @param may_start boolean
+function collect.receive(port, payload, may_start)
+  local message = helpers.json_to_table(payload)
+  -- The greeting becomes the id of a new stream and is written into JSON as is.
+  if type(message) ~= 'table' or type(message.hello) ~= 'string' or not message.hello:find('^%x+$') then
+    return
+  end
+  if not stream then
+    if may_start then
+      start_stream(message.hello, port)
+    end
+  elseif message.reset == stream.stream then
+    start_stream(message.hello, port)
+  else
+    -- A restarted daemon has a new port and carries on with the same stream.
+    stream.port = port
+    if message.stream == stream.stream and type(message.ack) == 'number' then
+      stream:confirm(message.ack)
+    end
+  end
 end
 
 --- Pending task count, for status reporting.
@@ -301,8 +362,7 @@ end
 function collect.start_session(opts)
   opts = opts or collect.session_opts()
   state.out = output.new({
-    write = writers[sink],
-    prefix = sink == 'stdout' and (collect.STDOUT_PREFIX .. opts.world .. ' ') or nil,
+    write = writers[collect.sink()],
     encode = json.encode,
     world = opts.world,
     session = game.tick,

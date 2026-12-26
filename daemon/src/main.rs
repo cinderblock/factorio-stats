@@ -10,36 +10,27 @@ use tracing::{error, info, warn};
 
 use factorio_stats::ingest::{Ingestor, Retention};
 use factorio_stats::planets::{self, Planets};
-use factorio_stats::supervise::Supervisor;
 use factorio_stats::tail::Tailer;
 use factorio_stats::tiers::TICKS_PER_HOUR;
-use factorio_stats::transport::{Stopped, Transport};
+use factorio_stats::transport::Transport;
+use factorio_stats::udp::UdpLink;
 use factorio_stats::{api, db};
 
 /// Serve Factorio statistics written by the factorio-stats mod.
 ///
-/// Either follow the files the mod writes (--script-output), or run the server yourself and read its
-/// output directly (--factorio, with the server's arguments after --).
+/// Runs next to the Factorio server. It follows the files the mod writes, or, with --udp, receives records
+/// directly, which spares the game a file write every second.
 #[derive(Debug, Parser)]
 #[command(version, about)]
 struct Args {
     /// The game's script-output directory (the mod writes into its factorio-stats subdirectory).
-    #[arg(
-        long,
-        env = "FACTORIO_STATS_SCRIPT_OUTPUT",
-        required_unless_present = "factorio",
-        conflicts_with = "factorio"
-    )]
-    script_output: Option<PathBuf>,
+    #[arg(long, env = "FACTORIO_STATS_SCRIPT_OUTPUT")]
+    script_output: PathBuf,
 
-    /// Run this Factorio executable as the server, with the arguments after --, and read records from its
-    /// output. The daemon adds the RCON arguments itself.
-    #[arg(long, env = "FACTORIO_STATS_FACTORIO")]
-    factorio: Option<PathBuf>,
-
-    /// Server arguments for --factorio, e.g. -- --start-server-load-latest --server-settings server.json
-    #[arg(last = true, requires = "factorio")]
-    server_args: Vec<String>,
+    /// Receive records over UDP: the port the server was started with, as in --enable-lua-udp <PORT>. The mod
+    /// still writes files while the daemon is not running, so --script-output is needed too.
+    #[arg(long, env = "FACTORIO_STATS_UDP", value_name = "PORT", value_parser = clap::value_parser!(u16).range(1..))]
+    udp: Option<u16>,
 
     /// SQLite database file.
     #[arg(long, env = "FACTORIO_STATS_DB", default_value = "factorio-stats.db")]
@@ -53,12 +44,12 @@ struct Args {
     #[arg(long, env = "FACTORIO_STATS_WEB_DIR")]
     web_dir: Option<PathBuf>,
 
-    /// Factorio's data directory, for the dashboard's planet pictures. Found next to --factorio or
+    /// Factorio's data directory, for the dashboard's planet pictures. Found near
     /// --script-output when not given.
     #[arg(long, env = "FACTORIO_STATS_FACTORIO_DATA")]
     factorio_data: Option<PathBuf>,
 
-    /// How often to check for new files, in milliseconds. With --factorio, records are read as they come.
+    /// How often to check for new files, in milliseconds. Records over UDP are read as they come.
     #[arg(long, env = "FACTORIO_STATS_POLL_MS", default_value_t = 1000)]
     poll_ms: u64,
 
@@ -71,18 +62,12 @@ struct Args {
     keep_ten_minutes_hours: u64,
 
     /// Keep output files after reading them instead of deleting them.
-    #[arg(long, requires = "script_output")]
+    #[arg(long)]
     keep_files: bool,
 
     /// Database connections for answering API requests.
     #[arg(long, env = "FACTORIO_STATS_READERS", default_value_t = 4)]
     readers: usize,
-}
-
-/// Where records come from; the transport itself is built on the ingest thread (see [`Supervisor::spawn`]).
-enum Input {
-    Files(Tailer),
-    Server { exe: PathBuf, args: Vec<String> },
 }
 
 const PRUNE_EVERY: Duration = Duration::from_secs(600);
@@ -107,26 +92,24 @@ async fn main() -> Result<()> {
     );
     let state = api::AppState::open(&args.db, args.readers, ingestor.fine())?;
     let planets = Arc::new(Planets::new(factorio_data(&args)?));
-    let input = match (args.script_output, args.factorio) {
-        (Some(dir), None) => {
-            let root = dir.join("factorio-stats");
-            info!(root = %root.display(), db = %args.db.display(), "watching for mod output");
-            Input::Files(Tailer { root, delete_consumed: !args.keep_files })
-        }
-        (None, Some(exe)) => Input::Server { exe, args: args.server_args },
-        _ => unreachable!("clap requires exactly one of --script-output and --factorio"),
+    let root = args.script_output.join("factorio-stats");
+    info!(root = %root.display(), db = %args.db.display(), udp = args.udp, "waiting for the mod's records");
+    let tailer = Tailer { root, delete_consumed: !args.keep_files };
+    let mut transport: Box<dyn Transport> = match args.udp {
+        Some(port) => Box::new(UdpLink::open(port, tailer)?),
+        None => Box::new(tailer),
     };
 
     let stop = Arc::new(AtomicBool::new(false));
+    // Dropped, not sent: tells the server when the ingest thread ends, which before `stop` is only by a panic.
     let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
     let ingest = {
         let hub = state.hub().clone();
         let stop = stop.clone();
         let poll = Duration::from_millis(args.poll_ms);
         std::thread::Builder::new().name("ingest".into()).spawn(move || {
-            let result = run_ingest(input, ingestor, &hub, &stop, poll);
-            let _ = done_tx.send(());
-            result
+            let _done = done_tx;
+            run_ingest(transport.as_mut(), ingestor, &hub, &stop, poll);
         })?
     };
     tokio::spawn(api::refresh_statuses(state.hub().clone()));
@@ -144,10 +127,10 @@ async fn main() -> Result<()> {
         })
         .await?;
     stop.store(true, Ordering::Relaxed);
-    ingest.join().map_err(|_| anyhow::anyhow!("ingest thread panicked"))?
+    ingest.join().map_err(|_| anyhow::anyhow!("ingest thread panicked"))
 }
 
-/// Factorio's data directory: as given, or found beside the server or its script-output.
+/// Factorio's data directory: as given, or found near the server's script-output.
 fn factorio_data(args: &Args) -> Result<Option<PathBuf>> {
     if let Some(dir) = &args.factorio_data {
         anyhow::ensure!(
@@ -157,7 +140,7 @@ fn factorio_data(args: &Args) -> Result<Option<PathBuf>> {
         );
         return Ok(Some(dir.clone()));
     }
-    let start = args.factorio.as_ref().or(args.script_output.as_ref()).expect("clap requires one");
+    let start = &args.script_output;
     let found = planets::find_data_dir(start);
     match &found {
         Some(dir) => info!(data = %dir.display(), "planet pictures from Factorio's data directory"),
@@ -184,17 +167,19 @@ async fn shutdown_signal() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
-/// Ingest until asked to stop or the source is gone for good, then stop the source cleanly.
-fn run_ingest(input: Input, mut ingestor: Ingestor, hub: &api::Hub, stop: &AtomicBool, poll: Duration) -> Result<()> {
-    let mut transport: Box<dyn Transport> = match input {
-        Input::Files(tailer) => Box::new(tailer),
-        Input::Server { exe, args } => Box::new(Supervisor::spawn(&exe, &args)?),
-    };
+/// Ingest until asked to stop.
+fn run_ingest(
+    transport: &mut dyn Transport,
+    mut ingestor: Ingestor,
+    hub: &api::Hub,
+    stop: &AtomicBool,
+    poll: Duration,
+) {
     let mut last_prune = Instant::now() - PRUNE_EVERY;
     while !stop.load(Ordering::Relaxed) {
         match transport.poll(&mut ingestor, poll) {
             Ok(changed) => {
-                hub.ingest_ok();
+                hub.ingest_ok(transport.warning());
                 for world in changed {
                     match ingestor.state(&world) {
                         Ok(state) => hub.publish(state.clone()),
@@ -202,7 +187,6 @@ fn run_ingest(input: Input, mut ingestor: Ingestor, hub: &api::Hub, stop: &Atomi
                     }
                 }
             }
-            Err(e) if e.is::<Stopped>() => return Err(e),
             Err(e) => {
                 let e = format!("{e:#}");
                 error!(error = %e, "ingest failed; retrying");
@@ -217,5 +201,4 @@ fn run_ingest(input: Input, mut ingestor: Ingestor, hub: &api::Hub, stop: &Atomi
             last_prune = Instant::now();
         }
     }
-    transport.shutdown(&mut ingestor)
 }

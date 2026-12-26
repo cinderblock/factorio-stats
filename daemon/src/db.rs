@@ -6,7 +6,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use rusqlite::Connection;
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS worlds (
@@ -92,6 +92,15 @@ CREATE TABLE IF NOT EXISTS files (
     path TEXT PRIMARY KEY,
     offset INTEGER NOT NULL
 ) WITHOUT ROWID;
+
+-- The last batch of the world's UDP stream that is stored, and whether the source being read is inside a
+-- batch that was stored before.
+CREATE TABLE IF NOT EXISTS packets (
+    world TEXT PRIMARY KEY,
+    stream TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    skipping INTEGER NOT NULL
+) WITHOUT ROWID;
 ";
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -114,7 +123,8 @@ pub fn open_and_migrate(path: &Path) -> Result<Connection> {
     let conn = open(path)?;
     let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     match version {
-        0 => {
+        // Version 2 only added a table.
+        0 | 1 => {
             conn.execute_batch(SCHEMA)?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
@@ -136,7 +146,7 @@ mod tests {
         let conn = open_and_migrate(&path).unwrap();
         let tables: i64 =
             conn.query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table'", [], |r| r.get(0)).unwrap();
-        assert_eq!(tables, 9);
+        assert_eq!(tables, 10);
     }
 
     #[test]

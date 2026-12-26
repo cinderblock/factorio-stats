@@ -1,5 +1,6 @@
 //! Applies records to the database. Single writer; every batch is one transaction that also records how far
-//! the source file was read, so a crash never applies a record twice or skips one.
+//! the source was read (a file's offset, a UDP stream's batch number), so a crash never applies a record twice
+//! or skips one.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -38,7 +39,7 @@ impl Default for Retention {
 /// Where a batch of records came from.
 pub struct Source<'a> {
     /// For files: the path relative to the output root (the key in the `files` table) and the offset to
-    /// store once the batch is applied.
+    /// store once the batch is applied. UDP batches carry their position in their `packet` record.
     pub position: Option<(&'a str, u64)>,
     /// Whether the records were written just now, i.e. the game is running.
     pub live: bool,
@@ -56,6 +57,13 @@ struct Stream {
     established: bool,
 }
 
+/// The last batch of a UDP stream that is stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cursor {
+    pub stream: String,
+    pub seq: u64,
+}
+
 type SeriesKey = (String, String, String, String); // surface, kind, quality, name
 
 /// Cached view of one world's ingest state. Dropped on any failed batch, then reloaded from the database.
@@ -64,6 +72,9 @@ struct World {
     series: HashMap<SeriesKey, i64>,
     counters: HashMap<i64, [f64; 2]>,
     streams: HashMap<(String, String), Stream>,
+    cursor: Option<Cursor>,
+    /// Reading a batch that was stored before.
+    skipping: bool,
 }
 
 pub struct Ingestor {
@@ -149,6 +160,21 @@ impl Ingestor {
         let mut changed = false;
         let mut result = Ok(());
         for record in records {
+            match record {
+                Record::Packet(p) => {
+                    world.skipping = world.cursor.as_ref().is_some_and(|c| c.stream == p.stream && p.seq <= c.seq);
+                    if !world.skipping {
+                        world.cursor = Some(Cursor { stream: p.stream.clone(), seq: p.seq });
+                    }
+                    continue;
+                }
+                Record::PacketsEnd { .. } => {
+                    world.skipping = false;
+                    continue;
+                }
+                _ if world.skipping => continue,
+                _ => {}
+            }
             if let Err(e) = apply_record(&tx, &mut world, &mut self.pending, &mut self.fine_batch, record, live) {
                 result = Err(e);
                 break;
@@ -157,6 +183,7 @@ impl Ingestor {
         }
         // Put the cache back before error handling so apply() can drop it.
         let state_json = serde_json::to_string(&world.state)?;
+        let cursor = world.cursor.clone().map(|c| (c, world.skipping));
         self.worlds.insert(world_id.to_owned(), world);
         result?;
         flush(&tx, &mut self.pending)?;
@@ -164,6 +191,12 @@ impl Ingestor {
             "INSERT INTO worlds (id, state) VALUES (?1, ?2) ON CONFLICT (id) DO UPDATE SET state = excluded.state",
             params![world_id, state_json],
         )?;
+        if let Some((cursor, skipping)) = cursor {
+            tx.execute(
+                "INSERT OR REPLACE INTO packets (world, stream, seq, skipping) VALUES (?1, ?2, ?3, ?4)",
+                params![world_id, cursor.stream, cursor.seq as i64, skipping],
+            )?;
+        }
         if let Some((path, offset)) = source.and_then(|s| s.position) {
             tx.execute(
                 "INSERT INTO files (path, offset) VALUES (?1, ?2) ON CONFLICT (path) DO UPDATE SET offset = excluded.offset",
@@ -209,7 +242,14 @@ impl Ingestor {
             let tick: i64 = row.get(2)?;
             streams.insert((row.get(0)?, row.get(1)?), Stream { tick: tick as u64, established: row.get(3)? });
         }
-        self.worlds.insert(id.to_owned(), World { state, series, counters, streams });
+        let packets = self
+            .conn
+            .query_row("SELECT stream, seq, skipping FROM packets WHERE world = ?1", [id], |r| {
+                Ok((Cursor { stream: r.get(0)?, seq: r.get::<_, i64>(1)? as u64 }, r.get(2)?))
+            })
+            .optional()?;
+        let (cursor, skipping) = packets.map_or((None, false), |(c, s)| (Some(c), s));
+        self.worlds.insert(id.to_owned(), World { state, series, counters, streams, cursor, skipping });
         Ok(())
     }
 
@@ -238,6 +278,12 @@ impl Ingestor {
             }
         }
         Ok(())
+    }
+
+    /// The last stored batch of the world's UDP stream, if it ever had one.
+    pub fn cursor(&mut self, world: &str) -> Result<Option<Cursor>> {
+        self.load_world(world)?;
+        Ok(self.worlds[world].cursor.clone())
     }
 
     /// Current state of a world, if known.

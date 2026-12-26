@@ -265,3 +265,25 @@ fn file_offsets_commit_with_the_batch() {
     assert_eq!(ing.offset("w/a.jsonl").unwrap(), 123);
     assert!(ing.state(W).unwrap().last_seen.is_some(), "live data marks the world as seen");
 }
+
+#[test]
+fn a_repeated_batch_is_skipped_even_when_split_over_reads() {
+    let (dir, mut ing) = ingestor();
+    let packet = |seq: u64| {
+        format!(r#"{{"type":"packet","tick":0,"world":"w","stream":"a","seq":{seq},"from":1,"part":1,"parts":1}}"#)
+    };
+    feed(&mut ing, &[packet(1), session(0), flow(0, true, None, None), flow(3600, false, Some(10.0), None)]);
+    feed(&mut ing, &[packet(2), flow(7200, false, Some(20.0), None)]);
+    let before = rows(&ing, "flow", Tier::M1);
+    // Batch 1 again, read in two halves with a daemon restart in between, then records in no batch.
+    feed(&mut ing, &[packet(1), session(0)]);
+    drop(ing);
+    let conn = crate::db::open_and_migrate(&dir.path().join("t.db")).unwrap();
+    let mut ing = Ingestor::new(conn, Retention::default());
+    feed(&mut ing, &[flow(0, true, None, None), flow(3600, false, Some(10.0), None)]);
+    assert_eq!(rows(&ing, "flow", Tier::M1), before);
+    assert_eq!(ing.cursor(W).unwrap(), Some(Cursor { stream: "a".into(), seq: 2 }));
+    let end = r#"{"type":"packets_end","tick":7200}"#.to_owned();
+    feed(&mut ing, &[end, flow(10800, false, Some(25.0), None)]);
+    assert_eq!(total(&rows(&ing, "flow", Tier::M1)), (25.0, 0.0));
+}

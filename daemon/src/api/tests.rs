@@ -257,7 +257,7 @@ async fn health_reports_ingest_failures() {
     let (status, _, body) = get(&f.app, "/health").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["ingest"]["error"], "disk on fire");
-    f.state.hub().ingest_ok();
+    f.state.hub().ingest_ok(None);
     let (status, _, _) = get(&f.app, "/health").await;
     assert_eq!(status, StatusCode::OK);
 }

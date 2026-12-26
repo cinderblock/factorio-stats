@@ -1,24 +1,15 @@
 # Mod → daemon protocol (version 1)
 
-The mod writes JSON lines to one of two sinks, chosen per process with `/factorio-stats file` (the default)
-or `/factorio-stats stdout`.
+The mod writes records as JSON lines: over UDP while a daemon is listening, and to files otherwise.
 
-**file**: `helpers.write_file` (append mode, server only) to:
+**Files**: `helpers.write_file` (append mode, server only) to:
 
 ```
 script-output/factorio-stats/<world>/<session tick, 12 digits>-<index, 4 digits>.jsonl
 ```
 
-**stdout**: `print`, one record per line, each prefixed so it can be told apart from the game's own log:
-
-```
-factorio-stats <world> <json>
-```
-
-Switching sinks drops records not yet written and starts a new session (full snapshots) on the new sink, so
-a reader of one sink alone gets a complete stream. Nothing is written for the first 60 ticks after each load,
-so a daemon that starts the server and switches it to stdout right away finds nothing in files.
-`segment` records still mark the same 4 MiB boundaries on stdout; a reader can ignore them.
+No file is written for the first 60 ticks after each load, so a daemon that is already listening gets
+everything over UDP.
 
 - **world**: `<map seed in hex>-<tick the mod was added>`, fixed for the life of a save (stored in `storage`).
 - **session**: the game tick at which this process loaded the game. Every load starts a new session.
@@ -28,14 +19,54 @@ A rollback can reuse a session tick, so its file name may already exist. The mod
 recreates it if the daemon deleted it; both are fine. The daemon orders files by modification time, then
 name.
 
-Every record has `type` and `tick` (game tick when written). Unknown types must be ignored. An empty Lua
-table encodes as `{}`, so a list field may arrive as `{}`.
+## UDP
+
+The game must be started with `--enable-lua-udp <port>`. It then listens on that port on 127.0.0.1, and the mod
+sends from it. Without the flag the game drops everything silently in both directions, which is why the daemon
+warns if its greetings go unanswered while files keep growing.
+
+**Daemon to mod**, one JSON object per datagram, well under 4096 bytes (the game loses datagrams of exactly 4096
+and 8192 bytes, and passes each one on to every player):
+
+| message                                         | meaning                                                             |
+| ----------------------------------------------- | ------------------------------------------------------------------- |
+| `{"hello": "<id>"}`                             | A daemon is listening on the port this came from.                   |
+| `{"hello": "<id>", "stream": "<id>", "ack": n}` | Every batch of that stream up to `n` is stored.                     |
+| `{"hello": "<id>", "reset": "<id>"}`            | The daemon lacks the start of that stream. Start a new one instead. |
+
+`hello` is random hex, different in every message. A mod without a stream starts one named by it, with a new
+session. A mod with a stream only takes the sender's port as the new destination, so a restarted daemon carries on
+where the last one stopped.
+
+**Mod to daemon**: records go in numbered batches, every 30 ticks or once 60,000 bytes are waiting. A datagram is
+a header line, then record lines:
+
+```
+{"type":"packet","tick":t,"world":"…","stream":"…","seq":n,"from":m,"part":1,"parts":1}
+```
+
+- **seq** counts from 1. **from** is the oldest batch not yet confirmed. A daemon that needs one older than `from`
+  can never get it, and sends `reset`.
+- A batch over 60,000 bytes is sent in **parts**. They split at any character, so join them before reading lines.
+- An unconfirmed batch is sent again every 60 ticks. The daemon stores batches in order, each in one transaction
+  with its number, and confirms repeats without storing them.
+
+**Going back to files**: when a batch has waited 300 ticks, or 4 MiB are waiting, the mod writes the unconfirmed
+batches to a file (index 0000), each after its header line, and ends it with a `packets_end` record. Then it
+starts a new session in files. The daemon may have stored some of those batches, so it checks the numbers there too.
+
+A new stream also begins with a new session. Records waiting at that moment go first, so nothing is dropped. The
+daemon reads all files before storing the first batch of a stream it does not know, because the mod wrote them
+earlier.
 
 ## Records
 
+Every record has `type` and `tick` (game tick when written). Unknown types must be ignored. An empty Lua
+table encodes as `{}`, so a list field may arrive as `{}`.
+
 | type                | when                             | fields                                                                                                     |
 | ------------------- | -------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `segment`           | first line of every file         | `protocol`, `world`, `session`, `index`                                                                    |
+| `segment`           | start of a session, every 4 MiB  | `protocol`, `world`, `session`, `index`                                                                    |
 | `session`           | session start                    | `world`, `ticks_played`, `game_version`, `mod_version`, `mods`, `seed`, `multiplayer`, `interval`, `speed` |
 | `players`           | session start, every join/leave  | `players`: `[{name, index, online, online_time, last_online, admin}]`                                      |
 | `player`            | join/leave                       | `event` (`joined`/`left`), `name`, `reason` (a `defines.disconnect_reason` name, on leave)                 |
@@ -63,8 +94,8 @@ change in a record happened within the last `interval` ticks. (The first cycle o
 interval boundaries and may run past the next one, which is then skipped; that one gap is up to two
 intervals.)
 
-The mod buffers records and writes them every 60 ticks to files, or every 10 ticks to stdout, so a reader may see
-several ticks' records arrive at once. Records within a file are always in tick order.
+The mod buffers records and writes them every 60 ticks to files, or every 30 ticks over UDP, so a reader sees
+several ticks' records arrive at once. They are always in tick order.
 
 Daemon rules:
 
