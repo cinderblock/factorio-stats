@@ -15,8 +15,8 @@ It has three parts:
 ## Why a mod and not RCON
 
 The usual way to get statistics out of a server is to poll it over RCON. Every RCON command is processed as
-part of a game tick, even while the game is paused, and in an early prototype, frequent polling visibly lagged
-the game. This project turns that around:
+part of a game tick, even while the game is paused. In our early prototype, frequent polling visibly lagged the
+game. This project works the other way around:
 
 - The mod runs inside the game. Every game second it reads the statistics and writes
   only the counters that changed, spreading the work evenly over the ticks of that second.

@@ -9,4 +9,5 @@ Date: 2026-12-27
     - Records go to the factorio-stats daemon over UDP, or to files in script-output while no daemon is
       listening.
   Info:
-    - Early release. Not yet tested with players connected, or with the daemon running on Linux.
+    - Early release. Tested only with headless Factorio on Windows and no players connected. The Linux daemon
+      builds have not been run against a live server.
