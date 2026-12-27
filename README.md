@@ -14,8 +14,9 @@ It has three parts:
 
 ## Why a mod and not RCON
 
-v1 polled the server over RCON every few seconds. Every RCON command is processed as part of a game tick,
-even while the game is paused, and frequent polling visibly lagged the game. v2 turns this around:
+The usual way to get statistics out of a server is to poll it over RCON. Every RCON command is processed as
+part of a game tick, even while the game is paused, and in an early prototype, frequent polling visibly lagged
+the game. This project turns that around:
 
 - The mod runs inside the game. Every game second it reads the statistics and writes
   only the counters that changed, spreading the work evenly over the ticks of that second.

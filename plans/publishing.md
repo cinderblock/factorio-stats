@@ -11,6 +11,8 @@ Release from CI on a version tag: the mod goes to the Factorio Mod Portal, and t
 - License: AGPL (user, 2026-12-18). Using `AGPL-3.0-or-later`.
 - Planet pictures load from the server's Factorio install at runtime (user, 2026-12-18: "yes, load from
   factorio server at runtime"); none in the repo or release archives.
+- First release is `0.1.0`, below 1.0 (user, 2026-12-27: "can we just publish with sub v1 versions?"). `1.0.0` comes
+  after play tests. The 2024 RCON version was never released, so 2.0.0 would have implied a missing 1.x.
 - One version for the whole repo: tag `vX.Y.Z` = `mod/info.json` = `package.json` = Cargo workspace =
   top of `mod/changelog.txt`.
 
@@ -61,8 +63,8 @@ Release from CI on a version tag: the mod goes to the Factorio Mod Portal, and t
 - [x] GitHub environment `mod-portal`, deployable only from `v*` tags; variable `FACTORIO_MOD_LICENSE` set.
 - [x] factorio.com API key saved as `mod-portal` environment secret `FACTORIO_API_KEY` (2026-12-27). First used by
       the tag, so its usages (Publish Mods + Upload Mods) are unproven until then.
-- [ ] Set the changelog date to the tag day.
-- [ ] Push tag `v2.0.0`, on the user's go-ahead.
+- [x] Version changed to `0.1.0` everywhere; changelog dated 2026-12-27 (redo if tagged on another day).
+- [ ] Push tag `v0.1.0`, on the user's go-ahead.
 
 ## Open questions
 
