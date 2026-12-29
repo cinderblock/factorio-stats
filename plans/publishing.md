@@ -61,10 +61,12 @@ Release from CI on a version tag: the mod goes to the Factorio Mod Portal, and t
       repo copies deleted. Checked in headless Chrome against the real 2.1.24 install.
 - [x] Custom AGPL license on the portal: `custom_6b2653bd11ff341772ba0aae`.
 - [x] GitHub environment `mod-portal`, deployable only from `v*` tags; variable `FACTORIO_MOD_LICENSE` set.
-- [x] factorio.com API key saved as `mod-portal` environment secret `FACTORIO_API_KEY` (2026-12-27). First used by
-      the tag, so its usages (Publish Mods + Upload Mods) are unproven until then.
+- [x] factorio.com API key saved as `mod-portal` environment secret `FACTORIO_API_KEY` (2026-12-27). Publish
+      Mods is proven by 0.1.0; Upload Mods is first used by the next version.
 - [x] Version changed to `0.1.0` everywhere; changelog dated 2026-12-28 (redo if tagged on another day).
-- [ ] Push tag `v0.1.0`, on the user's go-ahead.
+- [x] Tag `v0.1.0` pushed 2026-12-28 (user: "yes"). Run 52458649343 published the GitHub release and
+      https://mods.factorio.com/mod/factorio-stats; license, description, changelog, and thumbnail are all there.
+- [ ] Play tests with players connected, and a run on Linux, before `1.0.0`.
 
 ## Open questions
 
