@@ -63,7 +63,7 @@ Release from CI on a version tag: the mod goes to the Factorio Mod Portal, and t
 - [x] GitHub environment `mod-portal`, deployable only from `v*` tags; variable `FACTORIO_MOD_LICENSE` set.
 - [x] factorio.com API key saved as `mod-portal` environment secret `FACTORIO_API_KEY` (2026-12-27). First used by
       the tag, so its usages (Publish Mods + Upload Mods) are unproven until then.
-- [x] Version changed to `0.1.0` everywhere; changelog dated 2026-12-27 (redo if tagged on another day).
+- [x] Version changed to `0.1.0` everywhere; changelog dated 2026-12-28 (redo if tagged on another day).
 - [ ] Push tag `v0.1.0`, on the user's go-ahead.
 
 ## Open questions

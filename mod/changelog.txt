@@ -1,6 +1,6 @@
 ---------------------------------------------------------------------------------------------------
 Version: 0.1.0
-Date: 2026-12-27
+Date: 2026-12-28
   Major Features:
     - First release on the Mod Portal.
     - Exports production and consumption of every item, fluid, building, kill, and pollution source, per
