@@ -12,6 +12,17 @@ It has three parts:
   dashboard.
 - **`web/`**: the dashboard (React).
 
+```mermaid
+flowchart TB
+  subgraph machine["Server machine"]
+    game["Factorio's own<br/>statistics"] -->|"read every game second"| mod["Mod"]
+    mod ==>|"changes<br/>over UDP"| daemon["Daemon, with a<br/>SQLite database"]
+    mod -.->|"if UDP is off or<br/>no daemon listens"| files["Files in<br/>script-output"]
+    files -.->|"read, then deleted<br/>by default"| daemon
+  end
+  daemon ==>|"history and live updates"| browser["Dashboard in<br/>your browser"]
+```
+
 ## Why a mod and not RCON
 
 The usual way to get statistics out of a server is to poll it over RCON. Every RCON command is processed as
@@ -174,7 +185,7 @@ FACTORIO_BIN=/path/to/factorio/bin/x64/factorio cargo test --test factorio
 ```
 
 The game tests use their own temporary data directory and never touch your saves or settings. They take
-about 5 seconds.
+about 40 seconds.
 
 The file format between the mod and the daemon is documented in [docs/protocol.md](docs/protocol.md).
 
